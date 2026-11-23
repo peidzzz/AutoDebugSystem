@@ -57,7 +57,7 @@ type taskEngine struct {
 	rt        TaskRuntime
 	stopCh    chan struct{}
 	decision  chan string     // 异常暂停时的决定："end" 结束任务 / "skip" 跳过本轮
-	rxBuf     strings.Builder // 最近收到的被测设备数据（用于 RX 匹配）
+	vt        vtText // 接收字节 → 屏幕文本（去控制序列、按列退格），RX 匹配用
 	curVal    float64
 	hasCurr   bool
 	csvCnt    int
@@ -255,7 +255,7 @@ func (t *taskEngine) reset(cfg TaskConfig) {
 		CountdownTo: "powerOff",
 		Current:     "",
 	}
-	t.rxBuf.Reset()
+	t.vt.Reset()
 	t.curVal = 0
 	t.hasCurr = false
 	t.csvCnt = 0
@@ -299,7 +299,7 @@ func (t *taskEngine) sleep(d time.Duration) bool {
 // clearRx 清空接收缓冲：RX 只认“开始等待之后”到达的数据。
 func (t *taskEngine) clearRx() {
 	t.mu.Lock()
-	t.rxBuf.Reset()
+	t.vt.Reset()
 	t.mu.Unlock()
 }
 
@@ -364,7 +364,7 @@ func (t *taskEngine) countdown(until time.Time, phase, to string) bool {
 func (t *taskEngine) waitForMatch(needle string, until time.Time) bool {
 	for {
 		t.mu.Lock()
-		buf := t.rxBuf.String()
+		buf := t.vt.String()
 		t.mu.Unlock()
 		if needle == "" || strings.Contains(buf, needle) {
 			return true
@@ -385,18 +385,16 @@ func (t *taskEngine) feed(data []byte) {
 		t.mu.Unlock()
 		return
 	}
-	t.rxBuf.Write(data)
-	if t.rxBuf.Len() > 16384 {
-		s := t.rxBuf.String()
-		t.rxBuf.Reset()
-		t.rxBuf.WriteString(s[len(s)-8192:])
-	}
+	// RX 匹配用「屏幕文本」：控制序列已被吞掉、退格按列走，
+	// 所以 grep --color 包在目标词两端的转义不会破坏匹配。
+	t.vt.Write(data)
 	t.rt.Current, t.curVal, t.hasCurr = parseCurrentChunk(string(data), t.curVal, t.hasCurr)
 	logPath := t.logPath
 	t.mu.Unlock()
 
 	if logPath != "" {
-		t.appendTaskLog(logPath, string(data))
+		// 日志同样去掉控制序列，但保留 \r \n \b 等排版字符（append-only，不改写历史）
+		t.appendTaskLog(logPath, stripVT(data))
 	}
 }
 
