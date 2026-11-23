@@ -29,3 +29,6 @@ desktop.ini
 # ---- SDD 工作区与本地技能（不入库） ----
 .superpowers/
 .dsh/
+
+# ---- 本地调试截图（不入库） ----
+debug/
