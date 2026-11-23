@@ -15,6 +15,7 @@ type TaskConfig struct {
 	SavePower     bool   `json:"savePower"`     // 保存功耗
 	InitialState  bool   `json:"initialState"`  // 初始状态（开 / 关）
 	AbnormalPause bool   `json:"abnormalPause"` // 异常暂停（开 / 关）
+	CmdTest       bool   `json:"cmdTest"`       // 命令测试（开 = 发送/等待 AUTO CMD；关 = 只上下电）
 	WaitSeconds   int    `json:"waitSeconds"`   // 运行时间（秒）
 	DelaySeconds  int    `json:"delaySeconds"`  // 间隔时间（秒）
 	RunCount      int    `json:"runCount"`      // 运行次数（次）
@@ -39,6 +40,7 @@ const taskCfgTemplate = `; SerialMateX 任务参数配置（TASK 页）
 ; SavePower   = 保存功耗 0/1
 ; InitialState = 初始状态 0/1
 ; AbnormalPause = 异常暂停 0/1
+; CmdTest     = 命令测试 0/1（关 = 每轮只上下电，不发 AUTO CMD）
 ; WaitSeconds  = 运行时间（秒）
 ; DelaySeconds = 间隔时间（秒）
 ; RunCount     = 运行次数（次）
@@ -50,6 +52,7 @@ SaveLog=0
 SavePower=0
 InitialState=0
 AbnormalPause=0
+CmdTest=1
 WaitSeconds=5
 DelaySeconds=1
 RunCount=1
@@ -122,6 +125,9 @@ func (a *App) GetTaskConfig() TaskConfig {
 			cfg.InitialState = parseBoolValue(value)
 		case "ABNORMALPAUSE", "ABNORMAL", "PAUSE":
 			cfg.AbnormalPause = parseBoolValue(value)
+		case "CMDTEST", "CMDTESTENABLE", "命令测试":
+			// 这个键的缺省是「开」：老配置里没有它，行为要和加开关之前一致
+			cfg.CmdTest = parseBoolValueDefaultTrue(value)
 		case "WAITSECONDS", "WAIT":
 			if n, err := strconv.Atoi(value); err == nil {
 				cfg.WaitSeconds = clampInt(n, 0, maxTaskSeconds)
@@ -168,6 +174,7 @@ func (a *App) SaveTaskConfig(cfg TaskConfig) error {
 	sb.WriteString("; SavePower   = 保存功耗 0/1\n")
 	sb.WriteString("; InitialState = 初始状态 0/1\n")
 	sb.WriteString("; AbnormalPause = 异常暂停 0/1\n")
+	sb.WriteString("; CmdTest     = 命令测试 0/1（关 = 每轮只上下电，不发 AUTO CMD）\n")
 	sb.WriteString("; WaitSeconds  = 运行时间（秒）\n")
 	sb.WriteString("; DelaySeconds = 间隔时间（秒）\n")
 	sb.WriteString("; RunCount     = 运行次数（次）\n")
@@ -179,6 +186,7 @@ func (a *App) SaveTaskConfig(cfg TaskConfig) error {
 	sb.WriteString("SavePower=" + boolText(false) + "\n")
 	sb.WriteString("InitialState=" + boolText(cfg.InitialState) + "\n")
 	sb.WriteString("AbnormalPause=" + boolText(cfg.AbnormalPause) + "\n")
+	sb.WriteString("CmdTest=" + boolText(cfg.CmdTest) + "\n")
 	sb.WriteString("WaitSeconds=" + strconv.Itoa(wait) + "\n")
 	sb.WriteString("DelaySeconds=" + strconv.Itoa(delay) + "\n")
 	sb.WriteString("RunCount=" + strconv.Itoa(runs) + "\n")
@@ -203,9 +211,11 @@ func defaultTaskConfig() TaskConfig {
 		SavePower:     false,
 		InitialState:  false,
 		AbnormalPause: false,
-		WaitSeconds:   defaultWaitSeconds,
-		DelaySeconds:  defaultDelaySeconds,
-		RunCount:      defaultRunCount,
+		// 命令测试缺省开：老配置里没有这个键时，任务照旧发送 AUTO CMD
+		CmdTest:      true,
+		WaitSeconds:  defaultWaitSeconds,
+		DelaySeconds: defaultDelaySeconds,
+		RunCount:     defaultRunCount,
 	}
 }
 
@@ -215,6 +225,17 @@ func parseBoolValue(value string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// parseBoolValueDefaultTrue 与 parseBoolValue 相反：只有明确写「关」才返回 false。
+// 命令测试这类「缺省要开」的开关用它，避免老配置里少一行就把功能关掉。
+func parseBoolValueDefaultTrue(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "0", "false", "no", "off", "否", "关":
+		return false
+	default:
+		return true
 	}
 }
 
