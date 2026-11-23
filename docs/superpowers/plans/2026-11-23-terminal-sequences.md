@@ -124,7 +124,7 @@ const vtFeed = (text: string): void              // 替换 pushRxChunk 的逐字
 
 - [ ] `vtFeed` 实现三态：`ground`（`\n`/`\r`/`\b`/`\x7f`/`\t`/ESCAPE/可打印）、`esc`（`[`→csi、`]`→osc、其它→ground 丢两字符）、`csi`（参数 `0x20-0x3f`、final `0x40-0x7e` 执行 `m`/`K`/`D`/`C`/`G`/`J`，其余忽略）、`osc`（吞到 BEL 或 `ESC \`）。
 - [ ] `putCell` 写入当前 `rxStyle` 快照；`applySgr` 改 `rxStyle`（`0` 全复位、`39` 只复位前景色）。
-- [ ] `pushRxChunk` 改为调用 `vtFeed`；Hex 视图改为 `emitHexDump(bytes)`：直接 append 一行字节 dump，并复位 `rxLineCells`/`rxLineCursor`/`rxStyle`（不复用文本行）。
+- [ ] `pushRxChunk` 改为调用 `vtFeed`。（**实现时的决定**：Hex 视图仍然喂 `vtFeed`，只是行视图隐藏 —— 切回文本视图时历史按原样接着显示，与终端一致；不为此单独做 `emitHexDump`。）
 - [ ] `npm run build` 通过。
 - [ ] commit `feat(rx): 行视图按终端语义解析 CSI/OSC 与 SGR`。
 

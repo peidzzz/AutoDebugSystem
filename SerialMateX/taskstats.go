@@ -25,6 +25,7 @@ type taskStats struct {
 	pingsTotal   int
 	pingsNormal  int
 	pingEnabled  bool
+	cmdEnabled   bool // 命令测试是否开启；关掉时任务只上下电，命令这一行写「未开启」
 	failures     []roundFailure
 	// 失败「轮次」数按轮去重：同一轮里命令未完成 + 掉电失败会记两条明细，
 	// 但总结里的「失败轮次：N 轮」必须与「异常 N」对得上。
@@ -59,7 +60,9 @@ func formatTaskSummary(s *taskStats, endReason string, endedAt time.Time) string
 	b.WriteString("* 总测试轮数：正常 " + strconv.Itoa(s.roundsNormal) +
 		" / 异常 " + strconv.Itoa(s.roundsTotal-s.roundsNormal) +
 		" / 总数 " + strconv.Itoa(s.roundsTotal) + "\n")
-	if s.cmdsTotal == 0 {
+	if !s.cmdEnabled {
+		b.WriteString("* 命令执行：  未开启\n")
+	} else if s.cmdsTotal == 0 {
 		b.WriteString("* 命令执行：  未配置命令\n")
 	} else {
 		b.WriteString("* 命令执行：  正常 " + strconv.Itoa(s.cmdsNormal) +

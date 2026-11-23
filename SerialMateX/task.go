@@ -57,7 +57,8 @@ type taskEngine struct {
 	rt        TaskRuntime
 	stopCh    chan struct{}
 	decision  chan string     // 异常暂停时的决定："end" 结束任务 / "skip" 跳过本轮
-	vt        vtText // 接收字节 → 屏幕文本（去控制序列、按列退格），RX 匹配用
+	vt        vtText     // 接收字节 → 屏幕文本（去控制序列、按列退格），RX 匹配用
+	strip     vtStripper // 同一套状态机的纯文本版：写日志用，状态跨 chunk 保存
 	curVal    float64
 	hasCurr   bool
 	csvCnt    int
@@ -92,7 +93,8 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	}
 	cmds = filtered
 	// PING 开启时允许空命令列表：那就是「只做连通性检查」的任务，
-	// 正常次数就等于 PING 通过的轮数。
+	// 正常次数就等于 PING 通过的轮数。命令测试关闭时也需要命令走到这里，
+	// 因为「不测命令 + 不测 PING」的任务跑起来什么也做不了，应当直接拒绝。
 	if len(cmds) == 0 && !cfg.PingEnable {
 		return "AUTO CMD 里还没有命令"
 	}
@@ -256,6 +258,7 @@ func (t *taskEngine) reset(cfg TaskConfig) {
 		Current:     "",
 	}
 	t.vt.Reset()
+	t.strip.Reset()
 	t.curVal = 0
 	t.hasCurr = false
 	t.csvCnt = 0
@@ -300,6 +303,7 @@ func (t *taskEngine) sleep(d time.Duration) bool {
 func (t *taskEngine) clearRx() {
 	t.mu.Lock()
 	t.vt.Reset()
+	t.strip.Reset()
 	t.mu.Unlock()
 }
 
@@ -388,13 +392,16 @@ func (t *taskEngine) feed(data []byte) {
 	// RX 匹配用「屏幕文本」：控制序列已被吞掉、退格按列走，
 	// 所以 grep --color 包在目标词两端的转义不会破坏匹配。
 	t.vt.Write(data)
-	t.rt.Current, t.curVal, t.hasCurr = parseCurrentChunk(string(data), t.curVal, t.hasCurr)
+	// 日志与电流解析共用同一份「去掉控制序列」的文本：串口分片会把 ESC 序列劈开，
+	// 所以清洗状态必须保存在引擎里（vtStripper），不能按块各自清一遍。
+	plain := t.strip.Write(data)
+	t.rt.Current, t.curVal, t.hasCurr = parseCurrentChunk(plain, t.curVal, t.hasCurr)
 	logPath := t.logPath
 	t.mu.Unlock()
 
 	if logPath != "" {
-		// 日志同样去掉控制序列，但保留 \r \n \b 等排版字符（append-only，不改写历史）
-		t.appendTaskLog(logPath, stripVT(data))
+		// 日志保留 \r \n \b 等排版字符（append-only，不改写历史）
+		t.appendTaskLog(logPath, plain)
 	}
 }
 
@@ -593,7 +600,7 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 	var stopCsv func()
 
 	// 任务结束时的统计（轮数 / 命令 / PING 与失败明细），只由本 goroutine 读写。
-	stats := &taskStats{pingEnabled: cfg.PingEnable}
+	stats := &taskStats{pingEnabled: cfg.PingEnable, cmdEnabled: cfg.CmdTest}
 
 	for round := 1; round <= cfg.RunCount; round++ {
 		stats.roundsTotal++
@@ -634,15 +641,19 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 		deadline := time.Now().Add(time.Duration(cfg.WaitSeconds) * time.Second)
 		// 命令执行期间也要实时显示“N 秒后掉电”，所以起一个独立的倒计时刷新
 		stopTick := t.startDeadlineTicker(deadline)
-		complete, failReason := a.runCommands(cmds, deadline)
+		// 命令测试关掉时本轮只有上下电：不发送、不等待 AUTO CMD，complete 恒为 true
+		complete, failReason := true, ""
+		if cfg.CmdTest {
+			complete, failReason = a.runCommands(cmds, deadline)
+		}
 		stopTick()
 
 		// 命令没跑完时先留一行 [CMD]，写清第几轮、卡在第几条命令；
 		// 否则「正常次数比总轮次少 1」在没开异常暂停时完全没有痕迹。
-		if !complete && logPath != "" {
+		if cfg.CmdTest && !complete && logPath != "" {
 			t.appendMarkedLog(logPath, cmdLogLine(time.Now().Format("15:04:05"), round, failReason))
 		}
-		if len(cmds) > 0 {
+		if cfg.CmdTest && len(cmds) > 0 {
 			stats.cmdsTotal++
 			if complete {
 				stats.cmdsNormal++

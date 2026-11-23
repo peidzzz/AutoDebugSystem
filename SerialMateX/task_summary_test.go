@@ -8,7 +8,7 @@ import (
 )
 
 func TestFormatTaskSummary(t *testing.T) {
-	s := &taskStats{pingEnabled: true}
+	s := &taskStats{pingEnabled: true, cmdEnabled: true}
 	s.roundsTotal, s.roundsNormal = 5, 3
 	s.cmdsTotal, s.cmdsNormal = 5, 5
 	s.pingsTotal, s.pingsNormal = 5, 3
@@ -34,7 +34,7 @@ func TestFormatTaskSummary(t *testing.T) {
 }
 
 func TestFormatTaskSummaryAllNormalAndPingOff(t *testing.T) {
-	s := &taskStats{}
+	s := &taskStats{cmdEnabled: true}
 	s.roundsTotal, s.roundsNormal = 2, 2
 	s.cmdsTotal, s.cmdsNormal = 2, 2
 	got := formatTaskSummary(s, "任务完成", time.Date(2026, 11, 20, 21, 30, 12, 0, time.Local))
@@ -46,7 +46,7 @@ func TestFormatTaskSummaryAllNormalAndPingOff(t *testing.T) {
 	}
 
 	// 空命令列表的 PING-only 任务：命令那行写「未配置命令」
-	only := &taskStats{pingEnabled: true}
+	only := &taskStats{pingEnabled: true, cmdEnabled: true}
 	only.roundsTotal, only.roundsNormal = 3, 3
 	only.pingsTotal, only.pingsNormal = 3, 3
 	got = formatTaskSummary(only, "任务完成", time.Date(2026, 11, 20, 21, 30, 12, 0, time.Local))

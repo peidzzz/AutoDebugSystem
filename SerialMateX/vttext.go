@@ -147,6 +147,8 @@ func (v *vtText) feed(r rune) {
 			v.params = v.params[:0]
 		case r == ']':
 			v.state = 3
+		case r == 0x1b: // 连着两个 ESC：重新开始一个序列，别把后面的 [K 当正文
+			v.state = 1
 		case r >= 0x20 && r <= 0x2f: // 中间字节，继续吞
 		default:
 			v.state = 0
@@ -195,11 +197,17 @@ func (v *vtText) execCSI(final rune) {
 	case 'C':
 		n := v.csiArg(1)
 		v.cursor += n
+		if v.cursor > vtMaxRunes {
+			v.cursor = vtMaxRunes
+		}
 		v.ensure(v.cursor)
 	case 'G':
 		v.cursor = v.csiArg(1) - 1
 		if v.cursor < 0 {
 			v.cursor = 0
+		}
+		if v.cursor > vtMaxRunes {
+			v.cursor = vtMaxRunes
 		}
 		v.ensure(v.cursor)
 	default:
@@ -238,8 +246,14 @@ func (v *vtText) eraseLine(mode int) {
 			v.line = v.line[:v.cursor]
 		}
 	case 1:
-		for i := 0; i < v.cursor && i < len(v.line); i++ {
-			v.line[i] = vtCell{ch: ' '}
+		// 清到光标为止。光标可能落在宽字符的右半格上，所以多清一格并交给 clearAt
+		// 处理另一半，否则会留下孤立的半个汉字。
+		end := v.cursor
+		if end >= len(v.line) {
+			end = len(v.line) - 1
+		}
+		for i := 0; i <= end; i++ {
+			v.clearAt(i)
 		}
 	case 2:
 		v.line = v.line[:0]
@@ -304,11 +318,19 @@ func (v *vtText) trimFront(n int) {
 	if n <= 0 || n >= len(v.line) {
 		return
 	}
+	// 裁剪点不能落在宽字符的右半格上，否则会留下一个孤立的 cont
+	for n < len(v.line) && v.line[n].cont {
+		n++
+	}
+	if n >= len(v.line) {
+		return
+	}
 	v.line = append(v.line[:0], v.line[n:]...)
 	v.cursor -= n
 	if v.cursor < 0 {
 		v.cursor = 0
 	}
+	v.alignCursor()
 }
 
 func (v *vtText) tab() {
@@ -339,51 +361,67 @@ func (v *vtText) put(r rune) {
 	v.cursor += w
 }
 
-// stripVT 只去掉终端控制序列，保留正文与 \r \n \b 等排版字符，用于写日志。
-func stripVT(data []byte) string {
+// vtStripper 去终端控制序列，保留正文与 \r \n \b 等排版字符，用于写日志。
+// 状态必须跨 chunk 保存：串口读循环按任意边界切片，ESC 序列被劈开是常态，
+// 无状态的按块清洗会把后半段当正文写进日志（"\x1b[01;3" + "1m..." → "1m..."）。
+type vtStripper struct {
+	state int
+}
+
+func (s *vtStripper) Reset() { s.state = 0 }
+
+// Write 吃掉一段接收字节里的控制序列，返回可以直接写日志的文本。
+func (s *vtStripper) Write(data []byte) string {
 	var b strings.Builder
-	for i := 0; i < len(data); {
-		c := data[i]
-		if c != 0x1b {
+	for _, c := range data {
+		switch s.state {
+		case 0:
+			if c == 0x1b {
+				s.state = 1
+				continue
+			}
 			b.WriteByte(c)
-			i++
-			continue
-		}
-		i++
-		if i >= len(data) {
-			break
-		}
-		switch data[i] {
-		case '[': // CSI：参数 0x20-0x3f，final 0x40-0x7e
-			i++
-			for i < len(data) && data[i] >= 0x20 && data[i] <= 0x3f {
-				i++
+		case 1: // ESC
+			switch {
+			case c == '[':
+				s.state = 2
+			case c == ']':
+				s.state = 3
+			case c == 0x1b: // 连着两个 ESC：重新开始一个序列
+				s.state = 1
+			case c >= 0x20 && c <= 0x2f: // 中间字节，继续吞
+			case c >= 0x80:
+				// ESC 后面跟了非 ASCII（多半不是真序列）：保留这一字节，别吞掉半个汉字
+				s.state = 0
+				b.WriteByte(c)
+			default:
+				s.state = 0
 			}
-			if i < len(data) {
-				i++ // final byte
+		case 2: // CSI：参数 0x20-0x3f，final 0x40-0x7e
+			if c >= 0x20 && c <= 0x3f {
+				continue
 			}
-		case ']': // OSC：吞到 BEL 或 ESC \
-			i++
-			for i < len(data) {
-				if data[i] == 0x07 {
-					i++
-					break
-				}
-				if data[i] == 0x1b && i+1 < len(data) && data[i+1] == '\\' {
-					i += 2
-					break
-				}
-				i++
+			s.state = 0
+		case 3: // OSC：吞到 BEL 或 ESC \
+			switch c {
+			case 0x07:
+				s.state = 0
+			case 0x1b:
+				s.state = 4
 			}
-		default:
-			// 其它两字节/三字节序列：吞掉中间字节与 final
-			for i < len(data) && data[i] >= 0x20 && data[i] <= 0x2f {
-				i++
-			}
-			if i < len(data) {
-				i++
+		case 4: // OSC 里的 ESC
+			if c == '\\' {
+				s.state = 0
+			} else {
+				s.state = 3
 			}
 		}
 	}
 	return b.String()
+}
+
+// stripVT 是无状态的便捷版本（测试用）；跨 chunk 请用 vtStripper。
+func stripVT(data []byte) string {
+	var s vtStripper
+	return s.Write(data)
 }

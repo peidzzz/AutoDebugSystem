@@ -92,8 +92,9 @@ func TestVtTextEraseLine(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"abc\x1b[2K", ""},
 		{"abcdef\x1b[3D\x1b[K", "abc"},
-		{"abcdef\x1b[3D\x1b[1K", "   def"},
-		{"abc\x1b[K", "abc"}, // 光标在行尾，擦不到东西
+		{"abcdef\x1b[3D\x1b[1K", "    ef"}, // EL(1) 清到光标那一格（含）
+		{"你好\x1b[2G\x1b[1K", "  好"},   // 清到的最后一格是宽字符右半格，整字清掉
+		{"abc\x1b[K", "abc"},             // 光标在行尾，擦不到东西
 	}
 	for _, c := range cases {
 		var v vtText
@@ -161,6 +162,61 @@ func TestStripVT(t *testing.T) {
 	}
 	if got != "abc\b " {
 		t.Fatalf("got %q want %q", got, "abc\b ")
+	}
+}
+
+// 串口分片会把 ESC 序列劈开（读循环按任意边界切），清洗状态必须跨 chunk 保存，
+// 否则日志里会漏出 "1mWidth" 这种残渣。
+func TestVtStripperAcrossChunks(t *testing.T) {
+	var s vtStripper
+	var b strings.Builder
+	for _, part := range []string{"LnkCap: ", "\x1b[01;3", "1mWidth\x1b[m", "\x1b[K x2"} {
+		b.WriteString(s.Write([]byte(part)))
+	}
+	if got, want := b.String(), "LnkCap: Width x2"; got != want {
+		t.Fatalf("跨分片清洗: got %q want %q", got, want)
+	}
+
+	// 重置之后要回到干净状态
+	s.Reset()
+	if got, want := s.Write([]byte("x\x1b[1mY")), "xY"; got != want {
+		t.Fatalf("reset 后: got %q want %q", got, want)
+	}
+}
+
+func TestVtTextDoubleEscAndZeroArg(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"\x1b\x1b[Kabc", "abc"}, // 连着两个 ESC：后一个 [K 仍是序列，不是正文
+		{"abc\x1b[0DX", "abcX"},  // 参数 0 表示「移动 0 列」，不是缺省 1
+	}
+	for _, c := range cases {
+		var v vtText
+		v.Write([]byte(c.in))
+		if got := v.String(); got != c.want {
+			t.Errorf("%q => %q, want %q", c.in, got, c.want)
+		}
+	}
+	// 巨量右移不能把行撑爆：光标钳在上限，行长度有界
+	var v vtText
+	v.Write([]byte("\x1b[100000000CX"))
+	if n := len([]rune(v.String())); n > vtMaxRunes+1 {
+		t.Fatalf("clamp: kept %d runes, want <= %d", n, vtMaxRunes+1)
+	}
+}
+
+// Go 与前端必须对「光标落在宽字符右半格」给出同一个结果，
+// 否则界面显示的文本和 RX 匹配用的文本会不一致。
+func TestVtTextBackwardAlignment(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"你好\x1b[1DX", "你X "}, // 落在「好」的右半格 → 再退一格，覆盖整个「好」
+		{"你好\x1b[3DX", "X 好"}, // 落在「你」的右半格 → 再退一格，覆盖整个「你」
+	}
+	for _, c := range cases {
+		var v vtText
+		v.Write([]byte(c.in))
+		if got := v.String(); got != c.want {
+			t.Errorf("%q => %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 

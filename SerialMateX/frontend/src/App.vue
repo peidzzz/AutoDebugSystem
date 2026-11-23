@@ -986,6 +986,8 @@ let rxStyle: RxStyle = { ...DEFAULT_STYLE };
 let rxOpenIdx = -1;
 // 单行最长字符数：下位机长时间不换行时只保留尾部，避免一条行无限增长拖垮渲染
 const MAX_LOG_LINE_CHARS = 4096;
+// 光标右移的上限（与后端 vtMaxRunes 同量级）：ESC[100000000C 不能把行撑成几百万格
+const RX_MAX_COLS = 16384;
 // 行视图用自己的解码器：receivedData 那支是流式状态（{stream:true}），两边共用一个会互相推进多字节状态
 const lineDecoder = new TextDecoder('utf-8');
 // 接收区空态提示：行视图是 div，用不了 ::placeholder，Hex 的 textarea 复用同一句话
@@ -1026,6 +1028,7 @@ const appendLogLine = (dir: 'rx' | 'tx', text: string, time = '', segs?: RxSeg[]
 const charWidth = (ch: string): number => {
   const cp = ch.codePointAt(0) ?? 0;
   if (cp === 0) return 0;
+  if (cp === 0xfffd) return 0; // 解码失败留下的替换字符不占列，否则会顶歪整行
   if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return 0;
   if (cp >= 0x0300 && cp <= 0x036f) return 0;
   if (cp >= 0x200b && cp <= 0x200f) return 0;
@@ -1084,7 +1087,7 @@ const putCell = (ch: string) => {
   rxLineCursor += width;
 };
 
-// ESC[nK：0 截到光标、1 光标前全清、2 整行清空
+// ESC[nK：0 从光标擦到行尾、1 从行首擦到光标（含光标那一格）、2 整行清空
 const eraseLine = (mode: number) => {
   if (mode === 2) {
     rxLineCells = [];
@@ -1092,11 +1095,18 @@ const eraseLine = (mode: number) => {
     return;
   }
   if (mode === 1) {
-    ensureCols(rxLineCursor);
-    for (let i = 0; i < rxLineCursor; i++) clearAt(i);
+    // 与后端一致：清到光标那一格为止；最后一格若是宽字符右半格，clearAt 会连同左半格一起清
+    ensureCols(rxLineCursor + 1);
+    const end = Math.min(rxLineCursor, rxLineCells.length - 1);
+    for (let i = 0; i <= end; i++) clearAt(i);
     return;
   }
   if (rxLineCursor < rxLineCells.length) rxLineCells.length = rxLineCursor;
+};
+
+// 光标落在宽字符右半格上就再退一格，和后端 alignCursor 保持一致
+const alignCursor = () => {
+  if (rxLineCursor > 0 && rxLineCells[rxLineCursor]?.cont) rxLineCursor -= 1;
 };
 
 // SGR 只取 16 色前景 + 粗体 + 反显；背景色与真彩吞掉（接收区是浅色底，抹上深色底反而更难读）
@@ -1121,18 +1131,32 @@ const applySgr = (params: string) => {
   }
 };
 
+// 与后端 csiArg 一致：参数为空或不是纯数字 → 缺省值；参数 0 就是 0（不是缺省值）
 const csiArg = (params: string, fallback: number): number => {
-  const n = Number.parseInt(params.split(';')[0] ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  const first = (params.split(';')[0] ?? '').trim();
+  if (first === '' || !/^\d+$/.test(first)) return fallback;
+  return Number.parseInt(first, 10);
 };
 
 const execCSI = (final: string, params: string) => {
   if (final === 'm') { applySgr(params); return; }
   if (final === 'K') { eraseLine(csiArg(params, 0)); return; }
   if (final === 'J') { rxLineCells = []; rxLineCursor = 0; return; }
-  if (final === 'D') { rxLineCursor = Math.max(0, rxLineCursor - csiArg(params, 1)); return; }
-  if (final === 'C') { rxLineCursor += csiArg(params, 1); ensureCols(rxLineCursor); return; }
-  if (final === 'G') { rxLineCursor = Math.max(0, csiArg(params, 1) - 1); ensureCols(rxLineCursor); return; }
+  if (final === 'D') {
+    rxLineCursor = Math.max(0, rxLineCursor - csiArg(params, 1));
+    alignCursor();
+    return;
+  }
+  if (final === 'C') {
+    rxLineCursor = Math.min(RX_MAX_COLS, rxLineCursor + csiArg(params, 1));
+    ensureCols(rxLineCursor);
+    return;
+  }
+  if (final === 'G') {
+    rxLineCursor = Math.max(0, Math.min(RX_MAX_COLS, csiArg(params, 1) - 1));
+    ensureCols(rxLineCursor);
+    return;
+  }
   // 其余（光标上下移、清屏、模式设置…）只吞：它们不影响本行文本
 };
 
@@ -1183,6 +1207,7 @@ const syncRxPendingLine = () => {
 
 // 收到 \n：把当前行收尾。已经显示过的按行号改写，从没显示过的补一行（空行也要保留）
 const finishRxLine = () => {
+  trimRxLine(); // 单次 chunk 就超长的行，segs 也要跟着截
   const text = clampLineText(rxLineText());
   const segs = buildSegs();
   const styled = segs.some((s) => s.fg >= 0 || s.bold || s.inverse);
@@ -1234,6 +1259,9 @@ const vtFeed = (chunk: string) => {
         vtParams = '';
       } else if (ch === ']') {
         vtState = 3;
+      } else if (ch === '\x1b') {
+        // 连着两个 ESC：重新开始一个序列，别把后面的 [K 当正文
+        vtState = 1;
       } else if (ch >= ' ' && ch <= '/') {
         // ESC ( B 这类中间字节：整段吞掉
       } else {
@@ -4067,7 +4095,7 @@ const scrollToBottom = () => scrollLogToEnd();
   --ansi-12: #4a86d6;
   --ansi-13: #a95fc4;
   --ansi-14: #2b9aaa;
-  --ansi-15: #9a9a9a;
+  --ansi-15: #5f5f5f;
 }
 .rx-fg-0 { color: var(--ansi-0); }
 .rx-fg-1 { color: var(--ansi-1); }
@@ -4086,7 +4114,8 @@ const scrollToBottom = () => scrollLogToEnd();
 .rx-fg-14 { color: var(--ansi-14); }
 .rx-fg-15 { color: var(--ansi-15); }
 .rx-seg.is-bold { font-weight: 600; }
-.rx-seg.is-inv { background: var(--text-main); color: var(--card); }
+/* 反显：前景取不透明的窗口底色，别用 --card（部分皮肤是半透明的，反显会糊掉） */
+.rx-seg.is-inv { background: var(--text-main); color: var(--bg-main); }
 /* 深色皮肤用更亮的一套，否则黑底上的暗色文字读不出来 */
 [data-skin="cyberpunk"] .rx-log,
 [data-skin="ai-native"] .rx-log {
