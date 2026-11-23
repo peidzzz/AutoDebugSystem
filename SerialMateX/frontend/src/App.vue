@@ -94,7 +94,7 @@ const netIp = ref('127.0.0.1');
 const netPort = ref('43211');
 const udpLocalPort = ref('8081');
 
-// --- TASK：设备选择（数据来自可执行文件同目录的 pwr_dev.ini）---
+// --- TASK：供电设备（数据来自可执行文件同目录的 pwr_dev.ini）---
 interface PwrDevice {
   name: string;
   port: string;
@@ -199,7 +199,7 @@ const openDeviceEditor = () => {
   if (deviceDraft.value.length === 0) {
     deviceDraft.value = [emptyDeviceDraft()];
   }
-  // 弹窗里的“当前选中”与设备选择框保持一致
+  // 弹窗里的“当前选中”与供电设备框保持一致
   const idx = deviceDraft.value.findIndex(d => d.name === selectedDeviceName.value);
   deviceDraftIndex.value = idx >= 0 ? idx : 0;
   deviceEditorError.value = '';
@@ -268,7 +268,7 @@ const saveDeviceEditor = async () => {
   try {
     await SavePwrDevices(list as unknown as any);
     await loadPwrDevices();
-    // 保存后，设备选择栏自动切到弹窗里“当前选中”的那台设备
+    // 保存后，供电设备栏自动切到弹窗里“当前选中”的那台设备
     if (list.length === 0) {
       selectedDeviceName.value = '';
     } else {
@@ -300,8 +300,10 @@ interface TaskConfigModel {
   // PING 检测：每轮命令跑完、掉电倒计时结束前 ping 一次目标地址
   pingEnable: boolean;
   pingIP: string;
+  // 命令测试：关掉后每轮只上下电，不按 AUTO CMD 收发
+  cmdTest: boolean;
 }
-const taskConfig = ref<TaskConfigModel>({ saveLog: false, savePower: false, initialState: false, abnormalPause: false, waitSeconds: 5, delaySeconds: 1, runCount: 1, pingEnable: false, pingIP: '' });
+const taskConfig = ref<TaskConfigModel>({ saveLog: false, savePower: false, initialState: false, abnormalPause: false, waitSeconds: 5, delaySeconds: 1, runCount: 1, pingEnable: false, pingIP: '', cmdTest: true });
 const taskCfgPath = ref('');
 
 // TASK STATUS：运行时的实时状态（当前轮次 / 电源状态 / 当前电流）
@@ -374,7 +376,9 @@ const loadTaskConfig = async () => {
         delaySeconds: Number(cfg.delaySeconds ?? 1),
         runCount: Number(cfg.runCount ?? 1),
         pingEnable: !!(cfg as any).pingEnable,
-        pingIP: String((cfg as any).pingIP ?? '')
+        pingIP: String((cfg as any).pingIP ?? ''),
+        // 老配置里没有这个键：缺省按「开」处理，行为与升级前一致
+        cmdTest: (cfg as any).cmdTest === undefined ? true : !!(cfg as any).cmdTest
       };
       lastSavedPingIP.value = taskConfig.value.pingIP;
     }
@@ -385,7 +389,7 @@ const loadTaskConfig = async () => {
 };
 
 // 开 / 关开关（保存日志、保存功耗、初始状态、异常暂停）点一下即翻转并落盘
-type TaskFlagKey = 'saveLog' | 'savePower' | 'initialState' | 'abnormalPause';
+type TaskFlagKey = 'saveLog' | 'savePower' | 'initialState' | 'abnormalPause' | 'cmdTest';
 const toggleTaskFlag = async (key: TaskFlagKey) => {
   if (taskRt.value.running) return;
   if (key === 'savePower') return; // 当前版本固定为关，不允许修改
@@ -936,7 +940,7 @@ const baudMenuOptions = computed(() => {
   if (!list.includes(baudRate.value)) list.push(baudRate.value);
   return list.sort((a, b) => a - b);
 });
-// TASK 页的“设备选择”下拉
+// TASK 页的“供电设备”下拉
 const showDeviceDropdown = ref(false);
 
 // 布局状态：TX EDITOR 默认收起，由底部细长按钮控制展开 / 收起（按钮始终固定在底部）
@@ -2570,10 +2574,10 @@ const scrollToBottom = () => scrollLogToEnd();
               </template>
             </div>
 
-            <!-- TASK：设备选择（读取 exe 同目录的 pwr_dev.ini） -->
+            <!-- TASK：供电设备（读取 exe 同目录的 pwr_dev.ini） -->
             <div v-else-if="mode === 'TASK'" key="TASK" class="field-stack">
               <div class="field-row">
-                <label class="field-label">设备选择</label>
+                <label class="field-label">供电设备</label>
                 <div class="field-wrap">
                   <button @click="!isConnected && (showDeviceDropdown = !showDeviceDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
                     <span class="truncate">{{ selectedDeviceName || '未找到设备' }}</span>
@@ -2600,7 +2604,7 @@ const scrollToBottom = () => scrollLogToEnd();
               <div class="panel-sep">
                 <div class="setting-row">
                   <span class="setting-label">保存日志</span>
-                  <button @click="toggleTaskFlag('saveLog')" class="switch" :class="{ 'is-on': taskConfig.saveLog }" :title="taskConfig.saveLog ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.saveLog ? '开' : '关' }}</span></button>
+                  <button @click="toggleTaskFlag('saveLog')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.saveLog }" :title="taskConfig.saveLog ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.saveLog ? '开' : '关' }}</span></button>
                 </div>
                 <div class="setting-row">
                   <span class="setting-label">保存功耗</span>
@@ -2608,11 +2612,15 @@ const scrollToBottom = () => scrollLogToEnd();
                 </div>
                 <div class="setting-row">
                   <span class="setting-label">初始状态</span>
-                  <button @click="toggleTaskFlag('initialState')" class="switch" :class="{ 'is-on': taskConfig.initialState }" :title="taskConfig.initialState ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.initialState ? '开' : '关' }}</span></button>
+                  <button @click="toggleTaskFlag('initialState')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.initialState }" :title="taskConfig.initialState ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.initialState ? '开' : '关' }}</span></button>
                 </div>
                 <div class="setting-row">
                   <span class="setting-label">异常暂停</span>
-                  <button @click="toggleTaskFlag('abnormalPause')" class="switch" :class="{ 'is-on': taskConfig.abnormalPause }" :title="taskConfig.abnormalPause ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.abnormalPause ? '开' : '关' }}</span></button>
+                  <button @click="toggleTaskFlag('abnormalPause')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.abnormalPause }" :title="taskConfig.abnormalPause ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.abnormalPause ? '开' : '关' }}</span></button>
+                </div>
+                <div class="setting-row">
+                  <span class="setting-label">命令测试</span>
+                  <button @click="toggleTaskFlag('cmdTest')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.cmdTest }" :title="taskConfig.cmdTest ? '关闭后每轮只上下电' : '开启后按 AUTO CMD 收发命令'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.cmdTest ? '开' : '关' }}</span></button>
                 </div>
               </div>
 
@@ -2850,6 +2858,9 @@ const scrollToBottom = () => scrollLogToEnd();
           <span class="opacity-60">双击可编辑</span>
         </div>
       </div>
+
+      <!-- 命令测试关闭时给一句提示：列表还在，但每轮不会跑它 -->
+      <div v-if="!taskConfig.cmdTest" class="cmd-off-note">命令测试已关闭，本轮只上下电</div>
 
       <!-- PING：每轮命令跑完后探测一次目标地址，丢包 ≤50% 算通过。
            放在命令列表下方、启动按钮上方：它和「跑完一轮」这件事强相关 -->
@@ -3580,6 +3591,16 @@ const scrollToBottom = () => scrollLogToEnd();
 .field:disabled,
 .field.is-disabled { opacity: 0.55; cursor: not-allowed; }
 .field::placeholder { color: var(--text-sub); opacity: 0.78; }
+/* 命令测试关闭时的一行提示：贴着命令列表底边，不占额外高度感 */
+.cmd-off-note {
+  flex: none;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-sub);
+  background: color-mix(in srgb, var(--field) 60%, var(--card));
+}
 /* PING：贴在 AUTO CMD 命令列表下方、启动按钮上方（同一栏，26px 一行）。
    running 时主色描边，fail 时错误色，失败瞬间闪四下（2 秒）。 */
 .ping-bar {
