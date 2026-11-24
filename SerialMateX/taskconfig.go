@@ -66,11 +66,7 @@ func TaskCfgPath() (string, error) {
 	if dir := os.Getenv("SERIALMATEX_TASKCFG_DIR"); dir != "" {
 		return filepath.Join(dir, taskCfgFileName), nil
 	}
-	exePath, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(exePath), taskCfgFileName), nil
+	return filepath.Join(configDir(), taskCfgFileName), nil
 }
 
 // ensureTaskCfgFile 在 task_config.ini 不存在时写出模板；已存在则原样保留。

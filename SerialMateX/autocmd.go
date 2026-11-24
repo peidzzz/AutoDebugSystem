@@ -61,11 +61,7 @@ func AutoCmdPath() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("SERIALMATEX_AUTOCMD_DIR")); dir != "" {
 		return filepath.Join(dir, autoCmdFileName), nil
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(exe), autoCmdFileName), nil
+	return filepath.Join(configDir(), autoCmdFileName), nil
 }
 
 // ensureAutoCmdFile 在文件不存在时写入模板，保证用户能找到并手工编辑它。

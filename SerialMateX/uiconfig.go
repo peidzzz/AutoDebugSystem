@@ -34,11 +34,7 @@ func UICfgPath() (string, error) {
 	if dir := os.Getenv("SERIALMATEX_UICFG_DIR"); dir != "" {
 		return filepath.Join(dir, uiCfgFileName), nil
 	}
-	exePath, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(exePath), uiCfgFileName), nil
+	return filepath.Join(configDir(), uiCfgFileName), nil
 }
 
 // parseHexColor 解析 #RRGGBB / #RGB（# 可省、大小写不敏感）；

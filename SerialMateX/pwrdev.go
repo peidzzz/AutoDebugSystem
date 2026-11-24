@@ -173,11 +173,7 @@ func PwrDevPath() (string, error) {
 	if dir := os.Getenv("SERIALMATEX_PWRDEV_DIR"); dir != "" {
 		return filepath.Join(dir, pwrDevFileName), nil
 	}
-	exePath, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(exePath), pwrDevFileName), nil
+	return filepath.Join(configDir(), pwrDevFileName), nil
 }
 
 // ensurePwrDevFile 在 pwr_dev.ini 不存在时写出模板；已存在则原样保留。
