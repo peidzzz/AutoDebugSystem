@@ -860,8 +860,13 @@ func TestTaskTxLogLine(t *testing.T) {
 	if len(lines) != 2 || !strings.HasSuffix(lines[0], " AT+OK") || !strings.HasSuffix(lines[1], " AT+OK2") {
 		t.Fatalf("日志里的 TX 行内容/顺序不对: %q\n%s", lines, text)
 	}
-	// RX 数据确实紧挨着第一行 TX，中间只隔一个换行。
-	if !strings.HasSuffix(text[:strings.Index(text, lines[0])], "ready\n") {
+	// RX 数据后面紧跟命中标记行，再紧接第一行 TX —— 三者之间都只隔一个换行。
+	prefix := text[:strings.Index(text, lines[0])]
+	rxHitRe := regexp.MustCompile(`(?m)^\[RX 命中 \d{2}:\d{2}:\d{2}\] 命令 1（RX "ready"）$`)
+	if !rxHitRe.MatchString(prefix) {
+		t.Fatalf("RX 数据与 TX 行之间缺少命中标记行: %q", text)
+	}
+	if !strings.Contains(prefix, "ready\n[RX 命中 ") || !strings.HasSuffix(prefix, "）\n") {
 		t.Fatalf("RX 数据与 TX 行之间不是恰好一个换行: %q", text)
 	}
 }

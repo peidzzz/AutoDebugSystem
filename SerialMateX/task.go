@@ -888,6 +888,13 @@ func (a *App) runCommands(cmds []AutoCmd, deadline time.Time) (bool, string) {
 				}
 				return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内没收到匹配数据", i+1, cmd.Type, cmd.Text)
 			}
+			// 命中就留一行标记：光看日志能知道这一步是靠哪条命令、什么数据过的。
+			at := time.Now().Format("15:04:05")
+			t.mu.Lock()
+			logPath := t.logPath
+			t.mu.Unlock()
+			t.appendMarkedLog(logPath, "[RX 命中 "+at+"] 命令 "+strconv.Itoa(i+1)+
+				"（RX \""+formatCmdLogText(cmd.Text, false)+"\"）\n")
 		} else {
 			// TX：统一走 encodeCmdPayload —— HEX 按字节解析，文本展开 {ENTER} / {UP} 之类功能键标记，
 			// 再按 Enter 决定是否补一个 \r（命令后面常带空格，直接拼接会识别不到）。
