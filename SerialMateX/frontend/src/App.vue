@@ -543,6 +543,8 @@ const numberDialog = reactive({
 });
 
 const openNumberDialog = (key: TaskNumberKey) => {
+  // 任务运行中不允许改运行时间 / 间隔 / 轮次：按钮已置灰，这里再兜一层
+  if (taskLocked.value) return;
   const meta: Record<TaskNumberKey, { title: string; unit: string; min: number; max: number }> = {
     waitSeconds: { title: '运行时间', unit: '秒', min: 0, max: 86400 },
     delaySeconds: { title: '间隔时间', unit: '秒', min: 0, max: 86400 },
@@ -2792,19 +2794,19 @@ const scrollToBottom = () => scrollLogToEnd();
               <div class="panel-sep">
                 <div class="setting-row">
                   <span class="setting-label">运行时间</span>
-                  <button @click="openNumberDialog('waitSeconds')" class="chip chip--num" title="点击编辑运行时间">
+                  <button @click="openNumberDialog('waitSeconds')" :disabled="taskLocked" class="chip chip--num" title="点击编辑运行时间">
                     <span class="tabular-nums">{{ taskConfig.waitSeconds }}</span><span class="chip-unit">秒</span>
                   </button>
                 </div>
                 <div class="setting-row">
                   <span class="setting-label">间隔时间</span>
-                  <button @click="openNumberDialog('delaySeconds')" class="chip chip--num" title="点击编辑间隔时间">
+                  <button @click="openNumberDialog('delaySeconds')" :disabled="taskLocked" class="chip chip--num" title="点击编辑间隔时间">
                     <span class="tabular-nums">{{ taskConfig.delaySeconds }}</span><span class="chip-unit">秒</span>
                   </button>
                 </div>
                 <div class="setting-row">
                   <span class="setting-label">运行次数</span>
-                  <button @click="openNumberDialog('runCount')" class="chip chip--num" title="点击编辑运行次数">
+                  <button @click="openNumberDialog('runCount')" :disabled="taskLocked" class="chip chip--num" title="点击编辑运行次数">
                     <span class="tabular-nums">{{ taskConfig.runCount }}</span><span class="chip-unit">次</span>
                   </button>
                 </div>
@@ -3965,6 +3967,7 @@ const scrollToBottom = () => scrollLogToEnd();
   color: var(--text-main);
 }
 .chip-unit { font-size: 9px; opacity: 0.55; }
+.chip--num:disabled { cursor: not-allowed; opacity: 0.45; }
 
 .stat-row {
   display: flex;
