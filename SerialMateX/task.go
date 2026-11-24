@@ -624,6 +624,18 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 		// 每轮开始丢掉上一轮残留的接收数据，避免用旧数据判断 RX
 		t.clearRx()
 
+		// 使能：只发一次，且必须在第一次上电之前（有些电源板要先收到使能才接受 ON/OFF）。
+		if round == 1 && strings.TrimSpace(device.PowerEnable) != "" {
+			if err := a.sendBytes(device.PowerEnable, device.PowerEnableHex, device.PowerEnableEnter); err != nil {
+				failMsg = "使能失败：" + err.Error()
+				stats.addFailure(round, "power", failMsg)
+				t.set(func(rt *TaskRuntime) { rt.Message = failMsg })
+				aborted = true
+				break
+			}
+			t.appendMarkedLog(logPath, "[PWR "+time.Now().Format("15:04:05")+"] 已发送使能命令\n")
+		}
+
 		// 上电：第一轮若“初始状态”为开，则不发 ON 命令，直接进入运行。
 		if round == 1 && cfg.InitialState {
 			t.set(func(rt *TaskRuntime) { rt.PowerOn = true })
