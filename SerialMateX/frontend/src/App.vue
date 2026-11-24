@@ -108,6 +108,9 @@ interface PwrDevice {
   powerOnEnter: boolean;
   powerOffHex: boolean;
   powerOffEnter: boolean;
+  powerEnable: string;
+  powerEnableHex: boolean;
+  powerEnableEnter: boolean;
 }
 
 // 新建设备时的缺省值（与 Go 侧 withDefaults() 对齐）
@@ -123,7 +126,10 @@ const emptyDeviceDraft = (): PwrDevice => ({
   powerOnHex: true,
   powerOnEnter: false,
   powerOffHex: true,
-  powerOffEnter: false
+  powerOffEnter: false,
+  powerEnable: '',
+  powerEnableHex: true,
+  powerEnableEnter: false
 });
 
 // 停止位内部值归一化：1 / 1.5 / 15 / 2 → 1 / 15 / 2
@@ -162,7 +168,10 @@ const withDeviceDefaults = (d: Partial<PwrDevice>): PwrDevice => ({
   powerOnHex: d.powerOnHex !== false,
   powerOnEnter: d.powerOnEnter === true,
   powerOffHex: d.powerOffHex !== false,
-  powerOffEnter: d.powerOffEnter === true
+  powerOffEnter: d.powerOffEnter === true,
+  powerEnable: d.powerEnable ?? '',
+  powerEnableHex: d.powerEnableHex !== false,
+  powerEnableEnter: d.powerEnableEnter === true
 });
 
 const pwrDevices = ref<PwrDevice[]>([]);
@@ -261,7 +270,16 @@ const saveDeviceEditor = async () => {
       deviceEditorError.value = `${name} 的 PWR-OFF 只能是十六进制数（多个用空格分隔），如 0xAA 0x00`;
       return;
     }
-    list.push(withDeviceDefaults({ ...row, name, port, powerOn: row.powerOn.trim(), powerOff: row.powerOff.trim() }));
+    if (row.powerEnableHex && !isHexTokenList(row.powerEnable)) {
+      deviceEditorError.value = `${name} 的使能命令只能是十六进制数（多个用空格分隔），如 0xAA 0x55`;
+      return;
+    }
+    list.push(withDeviceDefaults({
+      ...row, name, port,
+      powerOn: row.powerOn.trim(),
+      powerOff: row.powerOff.trim(),
+      powerEnable: row.powerEnable.trim()
+    }));
   }
 
   deviceSaving.value = true;
@@ -3185,7 +3203,21 @@ const scrollToBottom = () => scrollLogToEnd();
 
                 <div class="draft-cell draft-cell--full">
                   <div class="draft-cmd-head">
-                    <span class="draft-label">上电</span>
+                    <span class="draft-label">使能命令</span>
+                    <span v-if="row.powerEnableHex" class="draft-hint">空格分隔的十六进制</span>
+                  </div>
+                  <div class="draft-cmd-line">
+                    <input v-model="row.powerEnable" placeholder="可留空，如 0xAA 0x55" class="field mono" />
+                    <span class="draft-cap">HEX</span>
+                    <button @click="row.powerEnableHex = !row.powerEnableHex" class="switch" :class="{ 'is-on': row.powerEnableHex }" :title="row.powerEnableHex ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ row.powerEnableHex ? '开' : '关' }}</span></button>
+                    <span class="draft-cap">回车</span>
+                    <button @click="row.powerEnableEnter = !row.powerEnableEnter" class="switch" :class="{ 'is-on': row.powerEnableEnter }" :title="row.powerEnableEnter ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ row.powerEnableEnter ? '开' : '关' }}</span></button>
+                  </div>
+                </div>
+
+                <div class="draft-cell draft-cell--full">
+                  <div class="draft-cmd-head">
+                    <span class="draft-label">上电命令</span>
                     <span v-if="row.powerOnHex" class="draft-hint">空格分隔的十六进制</span>
                   </div>
                   <div class="draft-cmd-line">
@@ -3199,7 +3231,7 @@ const scrollToBottom = () => scrollLogToEnd();
 
                 <div class="draft-cell draft-cell--full">
                   <div class="draft-cmd-head">
-                    <span class="draft-label">掉电</span>
+                    <span class="draft-label">掉电命令</span>
                     <span v-if="row.powerOffHex" class="draft-hint">空格分隔的十六进制</span>
                   </div>
                   <div class="draft-cmd-line">
@@ -3228,7 +3260,7 @@ const scrollToBottom = () => scrollLogToEnd();
               </button>
             </div>
           </div>
-          <div class="modal-note truncate" :title="pwrDevPath">配置文件：{{ pwrDevPath || 'pwr_dev.ini（与 exe 同目录）' }}</div>
+          <div class="modal-note truncate" :title="pwrDevPath">配置文件：{{ pwrDevPath || 'pwr_dev.ini（与 exe\config 同目录）' }}</div>
         </div>
       </div>
     </Transition>
