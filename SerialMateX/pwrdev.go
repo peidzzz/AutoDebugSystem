@@ -26,6 +26,10 @@ type PwrDevice struct {
 	PowerOnEnter  bool   `json:"powerOnEnter"`
 	PowerOffHex   bool   `json:"powerOffHex"`
 	PowerOffEnter bool   `json:"powerOffEnter"`
+	// 使能命令：任务启动时先发一次，再进入上下电循环。留空表示不发送。
+	PowerEnable      string `json:"powerEnable"`
+	PowerEnableHex   bool   `json:"powerEnableHex"`
+	PowerEnableEnter bool   `json:"powerEnableEnter"`
 }
 
 const (
@@ -48,6 +52,8 @@ const pwrDevTemplate = `; SerialMateX 设备电源控制配置
 ;   PWR-OFF = 给设备断电时发送的内容
 ;   PWR-ON-HEX / PWR-OFF-HEX     = 是否按十六进制发送，缺省 1
 ;   PWR-ON-ENTER / PWR-OFF-ENTER = 发送后是否追加回车，缺省 0
+;   PWR-ENABLE = 使能命令，任务启动时先发一次，可留空
+;   PWR-ENABLE-HEX / PWR-ENABLE-ENTER = 使能命令的十六进制与回车开关，缺省 1 / 0
 ;
 ; 删掉或注释掉某个键就使用它的缺省值。修改后重新打开软件即可生效。
 
@@ -64,6 +70,9 @@ PWR-ON-ENTER=0
 PWR-OFF=0x00
 PWR-OFF-HEX=1
 PWR-OFF-ENTER=0
+PWR-ENABLE=
+PWR-ENABLE-HEX=1
+PWR-ENABLE-ENTER=0
 `
 
 // normalizeStopBits 把停止位收敛到内部值 1 / 15 / 2，其余值按 1（缺省）处理。
@@ -164,7 +173,7 @@ func (d PwrDevice) withDefaults() PwrDevice {
 
 // newPwrDevice 创建一台带缺省值的设备；HEX 开关默认打开，保持老文件的发送行为。
 func newPwrDevice(name string) PwrDevice {
-	return PwrDevice{Name: name, PowerOnHex: true, PowerOffHex: true}.withDefaults()
+	return PwrDevice{Name: name, PowerOnHex: true, PowerOffHex: true, PowerEnableHex: true}.withDefaults()
 }
 
 // PwrDevPath 返回 pwr_dev.ini 的绝对路径（与可执行文件同目录）；
@@ -229,7 +238,9 @@ func (a *App) SavePwrDevices(devices []PwrDevice) error {
 	sb.WriteString(";   PWR-ON  = 上电时发送的内容，HEX=1 时是多个十六进制数，用空格分隔，例如 0x01 0x02 AA\n")
 	sb.WriteString(";   PWR-OFF = 断电时发送的内容，格式同上\n")
 	sb.WriteString(";   PWR-ON-HEX / PWR-OFF-HEX     = 是否按十六进制发送（1/0）\n")
-	sb.WriteString(";   PWR-ON-ENTER / PWR-OFF-ENTER = 发送后是否追加回车（1/0）\n\n")
+	sb.WriteString(";   PWR-ON-ENTER / PWR-OFF-ENTER = 发送后是否追加回车（1/0）\n")
+	sb.WriteString(";   PWR-ENABLE = 使能命令，任务启动时先发一次，可留空\n")
+	sb.WriteString(";   PWR-ENABLE-HEX / PWR-ENABLE-ENTER = 使能命令的十六进制与回车开关（1/0）\n\n")
 
 	for _, device := range devices {
 		// 落盘前先补齐缺省值：零值设备（手工构造、或老界面传来的 4 字段）不能把
@@ -259,7 +270,10 @@ func (a *App) SavePwrDevices(devices []PwrDevice) error {
 		fmt.Fprintf(&sb, "PWR-ON-ENTER=%s\n", pwrBoolText(device.PowerOnEnter))
 		fmt.Fprintf(&sb, "PWR-OFF=%s\n", strings.TrimSpace(device.PowerOff))
 		fmt.Fprintf(&sb, "PWR-OFF-HEX=%s\n", pwrBoolText(device.PowerOffHex))
-		fmt.Fprintf(&sb, "PWR-OFF-ENTER=%s\n\n", pwrBoolText(device.PowerOffEnter))
+		fmt.Fprintf(&sb, "PWR-OFF-ENTER=%s\n", pwrBoolText(device.PowerOffEnter))
+		fmt.Fprintf(&sb, "PWR-ENABLE=%s\n", strings.TrimSpace(device.PowerEnable))
+		fmt.Fprintf(&sb, "PWR-ENABLE-HEX=%s\n", pwrBoolText(device.PowerEnableHex))
+		fmt.Fprintf(&sb, "PWR-ENABLE-ENTER=%s\n\n", pwrBoolText(device.PowerEnableEnter))
 	}
 
 	return writeFileAtomic(path, sb.String())
@@ -380,6 +394,16 @@ func parsePwrDevFile(path string) ([]PwrDevice, error) {
 		case "PWROFFENTER":
 			if on, ok := parseBoolText(value); ok {
 				devices[pos].PowerOffEnter = on
+			}
+		case "PWRENABLE", "POWERENABLE", "使能", "使能指令", "使能命令":
+			devices[pos].PowerEnable = value
+		case "PWRENABLEHEX", "使能HEX":
+			if on, ok := parseBoolText(value); ok {
+				devices[pos].PowerEnableHex = on
+			}
+		case "PWRENABLEENTER", "使能回车":
+			if on, ok := parseBoolText(value); ok {
+				devices[pos].PowerEnableEnter = on
 			}
 		}
 	}

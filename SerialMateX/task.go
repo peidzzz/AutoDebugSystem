@@ -124,6 +124,12 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	if _, err := encodeCmdPayload(device.PowerOff, device.PowerOffHex, device.PowerOffEnter); err != nil {
 		return "PWR-OFF 编码失败：" + err.Error()
 	}
+	// 使能命令同样先编码一次：HEX 缺省为开，填了 ASCII 时要在启动时就报错。
+	if strings.TrimSpace(device.PowerEnable) != "" {
+		if _, err := encodeCmdPayload(device.PowerEnable, device.PowerEnableHex, device.PowerEnableEnter); err != nil {
+			return "使能命令无效：" + err.Error()
+		}
+	}
 
 	// 打开电源口；失败时立刻返回，不留下半启动的任务。
 	if err := a.openPwrDevice(device); err != nil {
