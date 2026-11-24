@@ -954,6 +954,13 @@ const rxHistory = ref<string[]>([]);
 const rxHistoryIndex = ref(-1);
 const rxLineBuffer = ref('');
 
+// 行内编辑：本地记着"这一行打了什么、光标在哪"，用擦尾重打把修改送到设备。
+// 之所以不发光标移动序列（ESC[D），是因为下位机的行编辑器不一定认，命令历史、readline
+// 之外的 shell 也各不一样；擦掉光标右侧再重打，对任何设备都成立。
+type RxEditKind = 'insert' | 'backspace' | 'delete' | 'replaceAll';
+const rxCursor = ref(0);
+const rxInputFocused = ref(false);
+
 const dataBitsOptions = [8, 7, 6, 5];
 const parityOptions = [
   { label: 'None', value: 'None' },
@@ -2063,31 +2070,115 @@ const sendRaw = async (text: string): Promise<boolean> => {
 // 表现就是按一次回车却显示两行。所以 CRLF 设置在这里也退化成单个 \r。
 const rxEnterBytes = (): string => (lineEndingMode.value === 'LF' ? '\n' : '\r');
 
-// ↑ / ↓ 翻历史：先把当前行长按退格擦掉，再把历史内容重新敲一遍（终端式链路上唯一可行的做法）
+// ↑ / ↓ 翻历史：把光标之后的内容擦掉再整行重打（终端式链路上唯一可行的做法）。
 const recallRxHistory = async (step: -1 | 1) => {
   if (rxHistory.value.length === 0) return;
 
+  let target = '';
   if (rxHistoryIndex.value === -1) {
     if (step === 1) return; // 还没翻历史时按 ↓ 什么也不做
     rxHistoryIndex.value = rxHistory.value.length - 1;
+    target = rxHistory.value[rxHistoryIndex.value] ?? '';
   } else {
     const next = rxHistoryIndex.value + step;
     if (next < 0) return;
     if (next >= rxHistory.value.length) {
       rxHistoryIndex.value = -1;
-      const erased = '\x7f'.repeat(rxLineBuffer.value.length);
-      rxLineBuffer.value = '';
-      if (erased) await sendRaw(erased);
+      await applyLineEdit('', 0, 'replaceAll');
       return;
     }
     rxHistoryIndex.value = next;
+    target = rxHistory.value[rxHistoryIndex.value] ?? '';
   }
 
-  const target = rxHistory.value[rxHistoryIndex.value] ?? '';
-  const erase = '\x7f'.repeat(rxLineBuffer.value.length);
-  if (erase) await sendRaw(erase);
-  if (target) await sendRaw(target);
-  rxLineBuffer.value = target;
+  await applyLineEdit(target, target.length, 'replaceAll');
+};
+
+// 唯一的写入口：先在光标处把旧尾巴擦掉，再把新尾巴打上去。
+// 老光标 = rxCursor，nextCursor 是编辑之后光标应该停在哪一格。
+const applyLineEdit = async (next: string, nextCursor: number, kind: RxEditKind) => {
+  const old = rxLineBuffer.value;
+  let from = rxCursor.value;
+  if (kind === 'backspace') from = Math.max(0, from - 1);
+  if (kind === 'replaceAll') from = 0;
+  let erase = old.length - from;
+  erase = Math.max(0, Math.min(erase, MAX_LOG_LINE_CHARS));
+  const tail = next.slice(from);
+  if (erase > 0) await sendRaw('\x7f'.repeat(erase));
+  if (tail) await sendRaw(tail);
+  rxLineBuffer.value = next;
+  rxCursor.value = Math.max(0, Math.min(nextCursor, next.length));
+};
+
+const insertAtCursor = async (text: string) => {
+  if (!text) return;
+  const line = rxLineBuffer.value;
+  const at = rxCursor.value;
+  await applyLineEdit(line.slice(0, at) + text + line.slice(at), at + text.length, 'insert');
+};
+
+// 设备回显的那一行里，光标该画在第几列：没回显的字符数就是光标离行尾的距离。
+const rxCaretIndex = (lineText: string): number => {
+  const behind = rxLineBuffer.value.length - rxCursor.value;
+  return Math.max(0, Math.min(lineText.length, lineText.length - behind));
+};
+
+const rxCaretOn = computed(() => rxInputFocused.value && isConnected.value && !showHex.value);
+
+// Hex 视图是字节流，不是行编辑器：键位保持历史行为（发转义序列、退格只发 0x7F）。
+const handleHexViewKey = async (e: KeyboardEvent) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const line = rxLineBuffer.value;
+    if (line) {
+      if (rxHistory.value[rxHistory.value.length - 1] !== line) {
+        rxHistory.value.push(line);
+        if (rxHistory.value.length > 50) rxHistory.value.shift();
+      }
+    }
+    rxHistoryIndex.value = -1;
+    rxLineBuffer.value = '';
+    rxCursor.value = 0;
+    await sendRaw(rxEnterBytes());
+    nextTick(() => scrollToBottom());
+    return;
+  }
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    await recallRxHistory(e.key === 'ArrowUp' ? -1 : 1);
+    rxCursor.value = rxLineBuffer.value.length;
+    return;
+  }
+  if (e.key === 'Backspace') {
+    e.preventDefault();
+    rxLineBuffer.value = rxLineBuffer.value.slice(0, -1);
+    rxCursor.value = rxLineBuffer.value.length;
+    await sendRaw('\x7f');
+    return;
+  }
+  const escKey = ESC_KEYS[e.key];
+  if (escKey) {
+    e.preventDefault();
+    if (e.key === 'Escape') {
+      rxLineBuffer.value = '';
+      rxCursor.value = 0;
+    }
+    await sendRaw(escKey);
+    return;
+  }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    rxLineBuffer.value += '\t';
+    rxCursor.value = rxLineBuffer.value.length;
+    await sendRaw('\t');
+    return;
+  }
+  if (e.key.length === 1) {
+    e.preventDefault();
+    rxLineBuffer.value += e.key;
+    rxCursor.value = rxLineBuffer.value.length;
+    await sendRaw(e.key);
+  }
 };
 
 const onRxKeydown = async (e: KeyboardEvent) => {
@@ -2104,6 +2195,7 @@ const onRxKeydown = async (e: KeyboardEvent) => {
     if (hasSelection) return;
     e.preventDefault();
     rxLineBuffer.value = '';
+    rxCursor.value = 0;
     await sendRaw('\x03');
     return;
   }
@@ -2113,6 +2205,8 @@ const onRxKeydown = async (e: KeyboardEvent) => {
     const ch = e.key.toLowerCase();
     if (ch >= 'a' && ch <= 'z' && ch !== 'a' && ch !== 'c' && ch !== 'v' && ch !== 'x') {
       e.preventDefault();
+      rxLineBuffer.value = '';
+      rxCursor.value = 0;
       await sendRaw(String.fromCharCode(ch.charCodeAt(0) - 96));
       return;
     }
@@ -2120,9 +2214,17 @@ const onRxKeydown = async (e: KeyboardEvent) => {
   // 其余组合键留给浏览器（复制、全选等）
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+  // Hex 视图保持历史键位；行视图走本地行编辑（光标、插入、删除都不依赖下位机）
+  if (showHex.value) {
+    await handleHexViewKey(e);
+    return;
+  }
+
+  const line = rxLineBuffer.value;
+  const at = rxCursor.value;
+
   if (e.key === 'Enter') {
     e.preventDefault();
-    const line = rxLineBuffer.value;
     if (line) {
       if (rxHistory.value[rxHistory.value.length - 1] !== line) {
         rxHistory.value.push(line);
@@ -2131,6 +2233,7 @@ const onRxKeydown = async (e: KeyboardEvent) => {
     }
     rxHistoryIndex.value = -1;
     rxLineBuffer.value = '';
+    rxCursor.value = 0;
     await sendRaw(rxEnterBytes());
     nextTick(() => scrollToBottom());
     return;
@@ -2145,42 +2248,85 @@ const onRxKeydown = async (e: KeyboardEvent) => {
     await recallRxHistory(1);
     return;
   }
+  // ←/→/Home/End 只移动本地光标：下位机不一定认 ESC[D，自己记着更可靠。
+  if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    rxCursor.value = Math.max(0, at - 1);
+    return;
+  }
+  if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    rxCursor.value = Math.min(line.length, at + 1);
+    return;
+  }
+  if (e.key === 'Home') {
+    e.preventDefault();
+    rxCursor.value = 0;
+    return;
+  }
+  if (e.key === 'End') {
+    e.preventDefault();
+    rxCursor.value = line.length;
+    return;
+  }
   if (e.key === 'Backspace') {
     e.preventDefault();
-    rxLineBuffer.value = rxLineBuffer.value.slice(0, -1);
-    await sendRaw('\x7f');
+    if (at === 0) return;
+    await applyLineEdit(line.slice(0, at - 1) + line.slice(at), at - 1, 'backspace');
+    return;
+  }
+  if (e.key === 'Delete') {
+    e.preventDefault();
+    if (at >= line.length) return;
+    await applyLineEdit(line.slice(0, at) + line.slice(at + 1), at, 'delete');
     return;
   }
   // 剩下这些没有本地语义，按 VT100/xterm 的转义序列原样发给下位机
   const escKey = ESC_KEYS[e.key];
   if (escKey) {
     e.preventDefault();
-    if (e.key === 'Escape') rxLineBuffer.value = '';
+    if (e.key === 'Escape') {
+      rxLineBuffer.value = '';
+      rxCursor.value = 0;
+    }
     await sendRaw(escKey);
     return;
   }
   if (e.key === 'Tab') {
     e.preventDefault();
-    rxLineBuffer.value += '\t';
-    await sendRaw('\t');
+    await insertAtCursor('\t');
     return;
   }
-  // 可打印字符：立刻发出
+  // 可打印字符：插到光标处（行中间时先擦掉右侧再重打）
   if (e.key.length === 1) {
     e.preventDefault();
-    rxLineBuffer.value += e.key;
-    await sendRaw(e.key);
+    await insertAtCursor(e.key);
   }
 };
 
-// 粘贴：接收区是只读的，粘贴进来的内容直接发给下位机（终端式粘贴）
+// 粘贴：接收区是只读的，粘贴进来的内容直接发给下位机（终端式粘贴）。
+// 多行粘贴按终端习惯逐行送入：行内插到光标处，换行发回车。
 const onRxPaste = async (e: ClipboardEvent) => {
   e.preventDefault();
   const raw = e.clipboardData?.getData('text') ?? '';
   if (!raw) return;
-  const payload = raw.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
-  rxLineBuffer.value += payload.replace(/\r/g, '');
-  await sendRaw(payload);
+  if (showHex.value) {
+    const payload = raw.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
+    rxLineBuffer.value += payload.replace(/\r/g, '');
+    rxCursor.value = rxLineBuffer.value.length;
+    await sendRaw(payload);
+    return;
+  }
+  const parts = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  for (let i = 0; i < parts.length; i++) {
+    const printable = parts[i].replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+    if (printable) await insertAtCursor(printable);
+    if (i < parts.length - 1) {
+      rxLineBuffer.value = '';
+      rxCursor.value = 0;
+      await sendRaw(rxEnterBytes());
+    }
+  }
 };
 
 // 行视图是普通 div，@paste 不一定收得到（不同内核/版本对非可编辑元素的路由不一样），
@@ -2245,6 +2391,7 @@ const clearReceive = () => {
   rxLineCells = [];
   rxLineCursor = 0;
   rxOpenIdx = -1;
+  rxCursor.value = 0;
   // 终端状态机与颜色状态也复位：否则半截 ESC 序列会串到清空后的第一行里
   vtState = 0;
   vtParams = '';
@@ -2733,10 +2880,14 @@ const scrollToBottom = () => scrollLogToEnd();
              aria-multiline="true"
              :aria-label="RX_HINT"
              @keydown="onRxKeydown"
-             @paste="onRxPaste">
+             @paste="onRxPaste"
+             @focus="rxInputFocused = true"
+             @blur="rxInputFocused = false">
           <!-- 空态提示：等价于原来 textarea 的 placeholder，行视图是 div 用不了 ::placeholder -->
           <div v-if="!transcript.length" class="rx-empty">{{ RX_HINT }}</div>
-          <div v-for="line in transcript" :key="line.id" class="rx-line" :class="{ 'is-tx': line.dir === 'tx' }"><span v-if="line.dir === 'tx'" class="rx-tag">{{ line.time }}</span><template v-if="line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span></template><template v-else>{{ line.text }}</template></div>
+          <div v-for="(line, i) in transcript" :key="line.id" class="rx-line" :class="{ 'is-tx': line.dir === 'tx' }"><span v-if="line.dir === 'tx'" class="rx-tag">{{ line.time }}</span><template v-if="rxCaretOn && i === rxOpenIdx"><span>{{ line.text.slice(0, rxCaretIndex(line.text)) }}</span><span class="rx-caret"></span><span>{{ line.text.slice(rxCaretIndex(line.text)) }}</span></template><template v-else-if="line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span></template><template v-else>{{ line.text }}</template></div>
+          <!-- 没有未完成行时（刚回车、设备不回显）也要有光标，否则用户看不到输入点 -->
+          <div v-if="rxCaretOn && rxOpenIdx === -1" class="rx-line rx-line--input"><span class="rx-caret"></span></div>
         </div>
         <textarea v-else
                   ref="logWindowRef"
@@ -4098,6 +4249,24 @@ const scrollToBottom = () => scrollLogToEnd();
 }
 .rx-line.is-tx { color: var(--col-primary); font-weight: 600; }
 .rx-tag { opacity: .55; margin-right: 8px; font-size: 10.5px; }
+/* 输入光标：行内编辑时画在当前未完成行（或日志末尾的合成输入行）里，
+   1px 竖线 + 闪烁；reduced-motion 下不闪，只保留一条静止竖线。 */
+.rx-line--input { min-height: 1.72em; }
+.rx-caret {
+  display: inline-block;
+  width: 1px;
+  height: 1.05em;
+  vertical-align: -0.16em;
+  background: var(--col-primary);
+  animation: rx-caret-blink 1.06s steps(1, end) infinite;
+}
+@keyframes rx-caret-blink {
+  0%, 49.99% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rx-caret { animation: none; opacity: 1; }
+}
 /* 接收区的 ANSI 16 色：按浅色日志面调暗过（xterm 原始色板在米色底上太刺眼，
    其中 white/bright-white 若不压暗就完全看不见）。SGR 只映射前景色，背景色一律忽略。 */
 .rx-log {
