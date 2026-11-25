@@ -118,9 +118,48 @@ AutoDebugSystem/
 
 ---
 
-## 四、编译
+## 四、依赖与下载地址
 
-### 4.1 下位机（任意平台）
+### 4.1 运行 `SerialMateX.exe` 需要
+
+| 组件 | 版本 / 要求 | 用途 | 获取地址 |
+| --- | --- | --- | --- |
+| Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
+| Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
+| 上位机本体 | `SerialMateX.exe` | 单文件，无需安装 | 本仓库 Releases 页 |
+| 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
+
+> 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会自动搬进 `config\`，不会出现两份。
+
+### 4.2 从源码构建上位机需要
+
+| 组件 | 版本 / 要求 | 用途 | 获取地址 |
+| --- | --- | --- | --- |
+| Go | ≥ 1.23（当前用 1.27 实测） | 编译后端 | <https://go.dev/dl/> |
+| Node.js | ≥ 18（当前用 24 实测） | 编译前端 | <https://nodejs.org/zh-cn/download> |
+| Wails v2 CLI | v2.11.0 | 打包桌面程序 | `go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0` |
+| WebView2 运行时 | 同上 | 本地调试也要 | <https://developer.microsoft.com/microsoft-edge/webview2/> |
+| Inno Setup（可选） | 6.x | 生成安装包 | <https://jrsoftware.org/isdl.php> |
+| `arm-none-eabi-gcc` + `make`（可选） | 任意较新版本 | 只编译下位机固件时用 | <https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads> |
+
+Go 模块（`SerialMateX/go.mod`）：
+
+| 模块 | 版本 | 用途 |
+| --- | --- | --- |
+| `github.com/wailsapp/wails/v2` | v2.11.0 | 桌面壳 / 前端桥 |
+| `go.bug.st/serial` | v1.6.4 | 串口读写 |
+| `github.com/ebitengine/purego` | v0.9.1 | 动态调用系统库（Windows API） |
+| `github.com/tc-hib/winres` | v0.3.1 | 生成 exe 图标 / 版本资源（仅 `tools/gensyso` 用） |
+
+前端依赖（`SerialMateX/frontend/package.json`）：`vue ^3.2`、`echarts ^6`、`vue-echarts ^8`（运行期），`vite ^6`、`@vitejs/plugin-vue ^5`、`tailwindcss ^4`、`typescript ^5.7`、`vue-tsc ^2.2`（构建期）。
+
+> `SERIALMATEX_CONFIG_DIR` 可指定配置文件目录（便携部署时把 `config\` 整个放在别处）；四个 `SERIALMATEX_PWRDEV_DIR` / `_AUTOCMD_DIR` / `_TASKCFG_DIR` / `_UICFG_DIR` 可各自覆盖单个文件的目录。
+
+---
+
+## 五、编译
+
+### 5.1 下位机（任意平台）
 
 需要 `arm-none-eabi-gcc` 与 `make`：
 
@@ -132,7 +171,7 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 * Bootloader 链接在 `0x08000000`（22 KB 区），APP 链接在 `0x08005C00`（41 KB 区），两者的 `.ld` 与 `boot.h` 常量一一对应；
 * 修改分区后三处必须同步：`F103-Bootloader/Core/Inc/boot.h`、两个 `*_FLASH.ld`、`Kernel/Core/Src/system_stm32f1xx.c` 的 `VECT_TAB_OFFSET`。
 
-### 4.2 上位机
+### 5.2 上位机
 
 需要 Go ≥ 1.23、Node ≥ 18、Wails v2.11：
 
@@ -147,7 +186,7 @@ wails build            # Windows 产出 build/bin/SerialMateX.exe
 
 ---
 
-## 五、烧录与联调
+## 六、烧录与联调
 
 1. `bootloader-*.bin` 烧到 `0x08000000`（ST-Link / OpenOCD / DAPLink）；
 2. APP 可用 `ymodem-ota k` 经串口升级，或直接把 `app-*.bin` 烧到 `0x08005C00`（同时用 `flag.bin` 写入标志页，或用 `tools/flash.ps1`）；

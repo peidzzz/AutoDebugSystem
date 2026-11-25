@@ -94,7 +94,7 @@ const netIp = ref('127.0.0.1');
 const netPort = ref('43211');
 const udpLocalPort = ref('8081');
 
-// --- TASK：供电设备（数据来自可执行文件同目录的 pwr_dev.ini）---
+// --- TASK：供电设备（数据来自 exe\config 目录的 pwr_dev.ini）---
 interface PwrDevice {
   name: string;
   port: string;
@@ -574,7 +574,7 @@ const cancelNumberDialog = () => {
   numberDialog.show = false;
 };
 
-// --- 右侧栏：AUTO CMD（命令列表，存于 exe 同目录的 auto_cmd.txt，改动即时写盘）---
+// --- 右侧栏：AUTO CMD（命令列表，存于 exe\config 目录的 auto_cmd.txt，改动即时写盘）---
 const autoCmds = ref<AutoCmdModel[]>([]);
 const autoCmdSelected = ref(-1);
 const autoCmdPath = ref('');
@@ -1022,7 +1022,7 @@ const RX_MAX_COLS = 16384;
 // 行视图用自己的解码器：receivedData 那支是流式状态（{stream:true}），两边共用一个会互相推进多字节状态
 const lineDecoder = new TextDecoder('utf-8');
 // 接收区空态提示：行视图是 div，用不了 ::placeholder，Hex 的 textarea 复用同一句话
-const RX_HINT = '点击这里后直接键入即可发送（Enter 发回车、↑/↓ 翻历史、Backspace 发 0x7F、Esc/Delete/←/→/Home/End/PgUp/PgDn 发转义序列、Ctrl+字母 发 0x01–0x1A；选中文本可 Ctrl+C 复制、Ctrl+V 直接发给下位机）';
+const RX_HINT = '点击这里后直接键入即可发送（Enter 发回车、↑/↓ 翻历史、←/→/Home/End 移动光标、Backspace/Delete 行内编辑、PgUp/PgDn/Esc 发转义序列、Ctrl+字母 发 0x01–0x1A；选中文本可 Ctrl+C 复制、Ctrl+V 直接发给下位机）';
 
 // 功能键按 xterm 的转义序列原样发出：下位机的 shell（letter-shell 等）认这一套
 const ESC_KEYS: Record<string, string> = {
@@ -1891,7 +1891,7 @@ onMounted(async () => {
   // 获取当前版本
   appVersion.value = await GetVersion();
   await refreshPorts();
-  // TASK 页的设备列表：读取 exe 同目录的 pwr_dev.ini（不存在时自动创建）
+  // TASK 页的设备列表：读取 exe\config 目录的 pwr_dev.ini（不存在时自动创建）
   await loadPwrDevices();
   // TASK 页的任务参数：读取 task_config.ini（不存在时自动创建）
   await loadTaskConfig();
@@ -2741,7 +2741,7 @@ const scrollToBottom = () => scrollLogToEnd();
               </template>
             </div>
 
-            <!-- TASK：供电设备（读取 exe 同目录的 pwr_dev.ini） -->
+            <!-- TASK：供电设备（读取 exe\config 目录的 pwr_dev.ini） -->
             <div v-else-if="mode === 'TASK'" key="TASK" class="field-stack">
               <div class="field-row">
                 <label class="field-label">供电设备</label>
