@@ -44,7 +44,7 @@ const (
 // pwrDevTemplate 是 pwr_dev.ini 不存在时自动生成的模板。
 const pwrDevTemplate = `; SerialMateX 设备电源控制配置
 ; 每个 [段] 代表一台设备，包含以下信息：
-;   Name    = 设备名称（显示在 TASK -> 设备选择 菜单中）
+;   Name    = 设备名称（显示在 TASK -> 供电设备 菜单中）
 ;   Port    = 电源串口的 COM 端口
 ;   BAUD / DATA / STOP / PARITY = 电源串口参数，缺省 9600 / 8 / 1 / None
 ;                                 （STOP 可以写 1、1.5、2）
@@ -232,7 +232,7 @@ func (a *App) SavePwrDevices(devices []PwrDevice) error {
 	var sb strings.Builder
 	sb.WriteString("; SerialMateX 设备电源控制配置（由界面保存时自动生成，也可以手工编辑）\n")
 	sb.WriteString("; 每个 [段] 代表一台设备，包含以下信息：\n")
-	sb.WriteString(";   Name    = 设备名称（显示在 TASK -> 设备选择 菜单中）\n")
+	sb.WriteString(";   Name    = 设备名称（显示在 TASK -> 供电设备 菜单中）\n")
 	sb.WriteString(";   Port    = 电源串口的 COM 端口\n")
 	sb.WriteString(";   BAUD / DATA / STOP / PARITY = 电源串口参数（STOP 可写 1、1.5、2）\n")
 	sb.WriteString(";   PWR-ON  = 上电时发送的内容，HEX=1 时是多个十六进制数，用空格分隔，例如 0x01 0x02 AA\n")
