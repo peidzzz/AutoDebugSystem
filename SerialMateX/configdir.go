@@ -9,6 +9,10 @@ import (
 // configDirName 是 exe 同级存放配置文件的子目录名；日志仍然留在 exe 同级。
 const configDirName = "config"
 
+// migrateRenameHook 让测试能模拟「rename 失败」（跨卷、被占用），
+// 以便覆盖复制+删除的回退路径；生产环境恒为 os.Rename。
+var migrateRenameHook = os.Rename
+
 // exeDir 返回可执行文件所在目录；拿不到时退回当前工作目录，
 // 宁可读不到配置，也不要因为拿不到路径而 panic。
 func exeDir() string {
@@ -79,13 +83,15 @@ func migrateLegacyConfigs(legacyDir string) []string {
 		if _, err := os.Stat(dst); err == nil {
 			continue
 		}
-		if err := os.Rename(src, dst); err != nil {
-			// 跨卷或权限导致 rename 失败时退回复制+删除。
+		if err := migrateRenameHook(src, dst); err != nil {
+			// 跨卷或权限导致 rename 失败时退回复制+删除：先原子写目标，
+			// 写成功才删旧文件，避免留下半截配置被“目标已存在”永久保留。
 			data, readErr := os.ReadFile(src)
 			if readErr != nil {
 				continue
 			}
-			if writeErr := os.WriteFile(dst, data, 0o644); writeErr != nil {
+			if writeErr := writeFileAtomic(dst, string(data)); writeErr != nil {
+				_ = os.Remove(dst) // 万一写了一半，清掉，下次启动再试
 				continue
 			}
 			_ = os.Remove(src)

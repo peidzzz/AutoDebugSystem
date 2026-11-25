@@ -64,7 +64,7 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	// 启动时就确保 exe 同目录存在配置文件，用户可以直接编辑它们
+	// 启动时就确保 exe\config 目录存在配置文件，用户可以直接编辑它们
 	a.ensurePwrDevFile()
 	a.ensureTaskCfgFile()
 	a.ensureAutoCmdFile()

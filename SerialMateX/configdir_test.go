@@ -115,3 +115,30 @@ func TestMigrateSkipsFileWithEnvOverride(t *testing.T) {
 		t.Fatal("legacy file must stay")
 	}
 }
+
+// rename 不可用（跨卷 / 被占用）时走复制+删除，内容必须完整且旧文件被清掉。
+func TestMigrateFallsBackWhenRenameFails(t *testing.T) {
+	legacyDir, targetDir := t.TempDir(), t.TempDir()
+	t.Setenv("SERIALMATEX_CONFIG_DIR", targetDir)
+	t.Setenv("SERIALMATEX_PWRDEV_DIR", "")
+	body := "; 用户自己写的配置\n[Board]\nName=Board\nPWR-ON=0x01\n"
+	if err := os.WriteFile(filepath.Join(legacyDir, "pwr_dev.ini"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := migrateRenameHook
+	migrateRenameHook = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { migrateRenameHook = orig })
+
+	moved := migrateLegacyConfigs(legacyDir)
+	if len(moved) != 1 || moved[0] != "pwr_dev.ini" {
+		t.Fatalf("moved = %v, want [pwr_dev.ini]", moved)
+	}
+	got, err := os.ReadFile(filepath.Join(targetDir, "pwr_dev.ini"))
+	if err != nil || string(got) != body {
+		t.Fatalf("fallback copy mismatch: %q err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "pwr_dev.ini")); !os.IsNotExist(err) {
+		t.Fatal("legacy file should be removed after successful copy")
+	}
+}

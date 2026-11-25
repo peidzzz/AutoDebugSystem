@@ -129,7 +129,7 @@ AutoDebugSystem/
 | 上位机本体 | `SerialMateX.exe` | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
-> 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会自动搬进 `config\`，不会出现两份。
+> 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
 
 ### 4.2 从源码构建上位机需要
 

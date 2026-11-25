@@ -8,7 +8,7 @@ import (
 )
 
 // ui_config.ini 只存界面侧的「上次用的东西」，目前就是窗口底色。
-// 它和 pwr_dev.ini / task_config.ini 一样放在 exe 同目录，便于便携部署。
+// 它和 pwr_dev.ini / task_config.ini 一样放在 exe\config 目录，便于便携部署。
 const (
 	uiCfgFileName = "ui_config.ini"
 	uiCfgKeyBG    = "BG-COLOR"

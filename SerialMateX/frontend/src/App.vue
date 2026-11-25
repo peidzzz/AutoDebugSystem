@@ -560,6 +560,11 @@ const openNumberDialog = (key: TaskNumberKey) => {
 };
 
 const confirmNumberDialog = async () => {
+  // 弹窗开着时任务被启动（键盘 Tab 到「启动」再回车）也要拦住
+  if (taskLocked.value) {
+    numberDialog.show = false;
+    return;
+  }
   let value = Math.floor(Number(numberDialog.value));
   if (!Number.isFinite(value)) value = numberDialog.min;
   if (value < numberDialog.min) value = numberDialog.min;
@@ -2116,18 +2121,46 @@ const recallRxHistory = async (step: -1 | 1) => {
 
 // 唯一的写入口：先在光标处把旧尾巴擦掉，再把新尾巴打上去。
 // 老光标 = rxCursor，nextCursor 是编辑之后光标应该停在哪一格。
+//
+// 两个约束：
+// 1) 本地缓冲同步提交，字节排队发送 —— 否则连击/按键自动重复时，
+//    下一次按键还在用旧缓冲算擦除数，和设备上的内容越走越偏。
+// 2) 擦除按显示列数算（全角字符占 2 列），不能按 UTF-16 码元数。
+const colWidthOf = (text: string): number => {
+  let cols = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp === 0xfffd) continue;
+    cols += charWidth(ch);
+  }
+  return cols;
+};
+
+let rxSendQueue: Promise<unknown> = Promise.resolve();
+const enqueueRxSend = (text: string) => {
+  if (!text) return;
+  rxSendQueue = rxSendQueue.then(() => sendRaw(text)).catch(() => {});
+};
+
 const applyLineEdit = async (next: string, nextCursor: number, kind: RxEditKind) => {
   const old = rxLineBuffer.value;
   let from = rxCursor.value;
   if (kind === 'backspace') from = Math.max(0, from - 1);
   if (kind === 'replaceAll') from = 0;
-  let erase = old.length - from;
-  erase = Math.max(0, Math.min(erase, MAX_LOG_LINE_CHARS));
-  const tail = next.slice(from);
-  if (erase > 0) await sendRaw('\x7f'.repeat(erase));
-  if (tail) await sendRaw(tail);
-  rxLineBuffer.value = next;
-  rxCursor.value = Math.max(0, Math.min(nextCursor, next.length));
+
+  // 超长行先截断，保证本地缓冲与设备上的行始终等长
+  const capped = next.length > MAX_LOG_LINE_CHARS ? next.slice(0, MAX_LOG_LINE_CHARS) : next;
+  const tailStart = Math.min(from, old.length);
+  const erase = Math.min(colWidthOf(old.slice(tailStart)), MAX_LOG_LINE_CHARS);
+  const tail = capped.slice(Math.min(from, capped.length));
+
+  // 先提交本地状态，再让字节排队；这样连续按键不会读到过期的光标
+  rxLineBuffer.value = capped;
+  rxCursor.value = Math.max(0, Math.min(nextCursor, capped.length));
+
+  if (erase > 0) enqueueRxSend('\x7f'.repeat(erase));
+  enqueueRxSend(tail);
+  await rxSendQueue;
 };
 
 const insertAtCursor = async (text: string) => {
@@ -2144,6 +2177,10 @@ const rxCaretIndex = (lineText: string): number => {
 };
 
 const rxCaretOn = computed(() => rxInputFocused.value && isConnected.value && !showHex.value);
+
+// 光标停在行尾时，整行可以按原始着色渲染（只把光标补在最后），
+// 只有光标插在行中间时才退化成纯文本三段 —— 这样平时打字不掉颜色。
+const rxCaretAtEnd = (lineText: string): boolean => rxCaretIndex(lineText) >= lineText.length;
 
 // Hex 视图是字节流，不是行编辑器：键位保持历史行为（发转义序列、退格只发 0x7F）。
 const handleHexViewKey = async (e: KeyboardEvent) => {
@@ -2412,6 +2449,8 @@ const clearReceive = () => {
   rxLineCursor = 0;
   rxOpenIdx = -1;
   rxCursor.value = 0;
+  // 本地已键入但设备还没回显的内容也要一起清，否则清空后按退格会去擦不存在的字
+  rxLineBuffer.value = '';
   // 终端状态机与颜色状态也复位：否则半截 ESC 序列会串到清空后的第一行里
   vtState = 0;
   vtParams = '';
@@ -2905,7 +2944,7 @@ const scrollToBottom = () => scrollLogToEnd();
              @blur="rxInputFocused = false">
           <!-- 空态提示：等价于原来 textarea 的 placeholder，行视图是 div 用不了 ::placeholder -->
           <div v-if="!transcript.length" class="rx-empty">{{ RX_HINT }}</div>
-          <div v-for="(line, i) in transcript" :key="line.id" class="rx-line" :class="{ 'is-tx': line.dir === 'tx' }"><span v-if="line.dir === 'tx'" class="rx-tag">{{ line.time }}</span><template v-if="rxCaretOn && i === rxOpenIdx"><span>{{ line.text.slice(0, rxCaretIndex(line.text)) }}</span><span class="rx-caret"></span><span>{{ line.text.slice(rxCaretIndex(line.text)) }}</span></template><template v-else-if="line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span></template><template v-else>{{ line.text }}</template></div>
+          <div v-for="(line, i) in transcript" :key="line.id" class="rx-line" :class="{ 'is-tx': line.dir === 'tx' }"><span v-if="line.dir === 'tx'" class="rx-tag">{{ line.time }}</span><template v-if="rxCaretOn && i === rxOpenIdx"><template v-if="rxCaretAtEnd(line.text) && line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="'c' + si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span><span class="rx-caret"></span></template><template v-else><span>{{ line.text.slice(0, rxCaretIndex(line.text)) }}</span><span class="rx-caret"></span><span>{{ line.text.slice(rxCaretIndex(line.text)) }}</span></template></template><template v-else-if="line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span></template><template v-else>{{ line.text }}</template></div>
           <!-- 没有未完成行时（刚回车、设备不回显）也要有光标，否则用户看不到输入点 -->
           <div v-if="rxCaretOn && rxOpenIdx === -1" class="rx-line rx-line--input"><span class="rx-caret"></span></div>
         </div>
@@ -3262,7 +3301,7 @@ const scrollToBottom = () => scrollLogToEnd();
               </button>
             </div>
           </div>
-          <div class="modal-note truncate" :title="pwrDevPath">配置文件：{{ pwrDevPath || 'pwr_dev.ini（与 exe\config 同目录）' }}</div>
+          <div class="modal-note truncate" :title="pwrDevPath">配置文件：{{ pwrDevPath || 'pwr_dev.ini（与 exe\\config 同目录）' }}</div>
         </div>
       </div>
     </Transition>

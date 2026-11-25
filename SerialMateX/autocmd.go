@@ -461,7 +461,7 @@ func (a *App) ExportAutoCmdsTo(dir string, stamp time.Time) (string, error) {
 	return out, nil
 }
 
-// ExportAutoCmds 把当前命令列表导出到 exe 同目录（右上角“导出”按钮）。
+// ExportAutoCmds 把当前命令列表导出到 exe\config 目录（右上角“导出”按钮）。
 func (a *App) ExportAutoCmds() (string, error) {
 	path, err := AutoCmdPath()
 	if err != nil {
