@@ -988,7 +988,6 @@ const rxLineBuffer = ref('');
 // 之外的 shell 也各不一样；擦掉光标右侧再重打，对任何设备都成立。
 type RxEditKind = 'insert' | 'backspace' | 'delete' | 'replaceAll';
 const rxCursor = ref(0);
-const rxInputFocused = ref(false);
 
 const dataBitsOptions = [8, 7, 6, 5];
 const parityOptions = [
@@ -1045,6 +1044,39 @@ const mountTerminal = () => {
   term.loadAddon(termFit);
   term.open(termHost.value);
   termFit.fit();
+  term.onData((data) => {
+    void sendRaw(data);
+  });
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown') return true;
+    // Enter 跟随行尾设置（CRLF 设备要发 \r\n），不能让 xterm 发裸 \r
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void sendRaw(rxEnterBytes());
+      return false;
+    }
+    // Ctrl+V 读系统剪贴板并按行发送：终端里粘贴 = 直接把文本发给下位机
+    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.key === 'v' || e.key === 'V')) {
+      // 必须拦掉浏览器默认粘贴：否则 xterm 的 textarea 还会再吃一次 paste 事件，发两遍
+      e.preventDefault();
+      void pasteFromClipboard();
+      return false;
+    }
+    // Ctrl+Shift+C 复制选区；Ctrl+C 有选区时也是复制，没有选区才当打断（xterm 自己会发 0x03）
+    if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'c' || e.key === 'C')) {
+      if (e.shiftKey) {
+        e.preventDefault();
+        void copySelection();
+        return false;
+      }
+      if (term?.hasSelection()) {
+        e.preventDefault();
+        void copySelection();
+        return false;
+      }
+    }
+    return true;
+  });
   // 探针需要读 cols / buffer / theme；桌面应用没有外部页面，常驻暴露没有暴露面问题
   (window as any).__rxTerm = term;
   termObserver = new ResizeObserver(() => {
@@ -1068,6 +1100,35 @@ const fitTerminal = () => {
     }
     term?.scrollToBottom();
   });
+};
+
+// 终端里复制 = 取 xterm 的选区（不是浏览器原生选区）
+const copySelection = async () => {
+  const text = term?.getSelection() ?? '';
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    /* 剪贴板不可用时静默：焦点在终端里，没有别的输入通道 */
+  }
+  term?.clearSelection();
+};
+
+// 终端里粘贴 = 按行发给下位机：行间补一次回车，与 onRxPaste 的语义一致
+const pasteFromClipboard = async () => {
+  let text = '';
+  try {
+    text = await navigator.clipboard.readText();
+  } catch {
+    return;
+  }
+  if (!text) return;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) await sendRaw(rxEnterBytes());
+    if (lines[i]) await sendRaw(lines[i]);
+  }
+  term?.scrollToBottom();
 };
 
 // 与后端 SerialMateX/vttext.go 的 vtuRuneWidth 同一张宽度表：0 = 不占列，2 = 全角占两列
@@ -1962,24 +2023,7 @@ const applyLineEdit = async (next: string, nextCursor: number, kind: RxEditKind)
   await rxSendQueue;
 };
 
-const insertAtCursor = async (text: string) => {
-  if (!text) return;
-  const line = rxLineBuffer.value;
-  const at = rxCursor.value;
-  await applyLineEdit(line.slice(0, at) + text + line.slice(at), at + text.length, 'insert');
-};
 
-// 设备回显的那一行里，光标该画在第几列：没回显的字符数就是光标离行尾的距离。
-const rxCaretIndex = (lineText: string): number => {
-  const behind = rxLineBuffer.value.length - rxCursor.value;
-  return Math.max(0, Math.min(lineText.length, lineText.length - behind));
-};
-
-const rxCaretOn = computed(() => rxInputFocused.value && isConnected.value && !showHex.value);
-
-// 光标停在行尾时，整行可以按原始着色渲染（只把光标补在最后），
-// 只有光标插在行中间时才退化成纯文本三段 —— 这样平时打字不掉颜色。
-const rxCaretAtEnd = (lineText: string): boolean => rxCaretIndex(lineText) >= lineText.length;
 
 // Hex 视图是字节流，不是行编辑器：键位保持历史行为（发转义序列、退格只发 0x7F）。
 const handleHexViewKey = async (e: KeyboardEvent) => {
@@ -2070,119 +2114,21 @@ const onRxKeydown = async (e: KeyboardEvent) => {
   // 其余组合键留给浏览器（复制、全选等）
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-  // Hex 视图保持历史键位；行视图走本地行编辑（光标、插入、删除都不依赖下位机）
-  if (showHex.value) {
-    await handleHexViewKey(e);
-    return;
-  }
-
-  const line = rxLineBuffer.value;
-  const at = rxCursor.value;
-
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    if (line) {
-      if (rxHistory.value[rxHistory.value.length - 1] !== line) {
-        rxHistory.value.push(line);
-        if (rxHistory.value.length > 50) rxHistory.value.shift();
-      }
-    }
-    rxHistoryIndex.value = -1;
-    rxLineBuffer.value = '';
-    rxCursor.value = 0;
-    await sendRaw(rxEnterBytes());
-    nextTick(() => scrollToBottom());
-    return;
-  }
-  if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    await recallRxHistory(-1);
-    return;
-  }
-  if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    await recallRxHistory(1);
-    return;
-  }
-  // ←/→/Home/End 只移动本地光标：下位机不一定认 ESC[D，自己记着更可靠。
-  if (e.key === 'ArrowLeft') {
-    e.preventDefault();
-    rxCursor.value = Math.max(0, at - 1);
-    return;
-  }
-  if (e.key === 'ArrowRight') {
-    e.preventDefault();
-    rxCursor.value = Math.min(line.length, at + 1);
-    return;
-  }
-  if (e.key === 'Home') {
-    e.preventDefault();
-    rxCursor.value = 0;
-    return;
-  }
-  if (e.key === 'End') {
-    e.preventDefault();
-    rxCursor.value = line.length;
-    return;
-  }
-  if (e.key === 'Backspace') {
-    e.preventDefault();
-    if (at === 0) return;
-    await applyLineEdit(line.slice(0, at - 1) + line.slice(at), at - 1, 'backspace');
-    return;
-  }
-  if (e.key === 'Delete') {
-    e.preventDefault();
-    if (at >= line.length) return;
-    await applyLineEdit(line.slice(0, at) + line.slice(at + 1), at, 'delete');
-    return;
-  }
-  // 剩下这些没有本地语义，按 VT100/xterm 的转义序列原样发给下位机
-  const escKey = ESC_KEYS[e.key];
-  if (escKey) {
-    e.preventDefault();
-    if (e.key === 'Escape') {
-      rxLineBuffer.value = '';
-      rxCursor.value = 0;
-    }
-    await sendRaw(escKey);
-    return;
-  }
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    await insertAtCursor('\t');
-    return;
-  }
-  // 可打印字符：插到光标处（行中间时先擦掉右侧再重打）
-  if (e.key.length === 1) {
-    e.preventDefault();
-    await insertAtCursor(e.key);
-  }
+  // Hex 视图（.rx-text textarea）没有终端内核，键位映射交给 handleHexViewKey
+  await handleHexViewKey(e);
 };
 
-// 粘贴：接收区是只读的，粘贴进来的内容直接发给下位机（终端式粘贴）。
-// 多行粘贴按终端习惯逐行送入：行内插到光标处，换行发回车。
+// 粘贴：Hex 视图（只读 textarea）里的粘贴直接按字节发给下位机；
+// 终端视图的粘贴走 Ctrl+V（attachCustomKeyEventHandler → pasteFromClipboard）。
 const onRxPaste = async (e: ClipboardEvent) => {
   e.preventDefault();
   const raw = e.clipboardData?.getData('text') ?? '';
   if (!raw) return;
-  if (showHex.value) {
-    const payload = raw.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
-    rxLineBuffer.value += payload.replace(/\r/g, '');
-    rxCursor.value = rxLineBuffer.value.length;
-    await sendRaw(payload);
-    return;
-  }
-  const parts = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  for (let i = 0; i < parts.length; i++) {
-    const printable = parts[i].replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
-    if (printable) await insertAtCursor(printable);
-    if (i < parts.length - 1) {
-      rxLineBuffer.value = '';
-      rxCursor.value = 0;
-      await sendRaw(rxEnterBytes());
-    }
-  }
+  if (!showHex.value) return;
+  const payload = raw.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
+  rxLineBuffer.value += payload.replace(/\r/g, '');
+  rxCursor.value = rxLineBuffer.value.length;
+  await sendRaw(payload);
 };
 
 // 行视图是普通 div，@paste 不一定收得到（不同内核/版本对非可编辑元素的路由不一样），
