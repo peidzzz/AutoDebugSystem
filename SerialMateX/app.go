@@ -83,6 +83,19 @@ func (a *App) emitTaskTx(at, text string) {
 	})
 }
 
+// emitTaskNote 把任务侧的会话标记（
+// 命中、使能）推给界面，终端里显示成一行带色注释。
+// 与 emitTaskTx 同款：没有 Wails 上下文时（单元测试）静默返回。
+func (a *App) emitTaskNote(at, text string) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "task-note", map[string]string{
+		"text": text,
+		"time": at,
+	})
+}
+
 // 1. 获取串口列表
 func (a *App) GetSerialPorts() ([]string, error) {
 	ports, err := serial.GetPortsList()

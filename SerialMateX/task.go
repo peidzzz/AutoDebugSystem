@@ -633,7 +633,8 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 				aborted = true
 				break
 			}
-			t.appendMarkedLog(logPath, "[PWR "+time.Now().Format("15:04:05")+"] 已发送使能命令\n")
+			atEnable := time.Now().Format("15:04:05")
+				a.note(logPath, atEnable, "[PWR "+atEnable+"] 已发送使能命令")
 		}
 
 		// 上电：第一轮若“初始状态”为开，则不发 ON 命令，直接进入运行。
@@ -893,8 +894,8 @@ func (a *App) runCommands(cmds []AutoCmd, deadline time.Time) (bool, string) {
 			t.mu.Lock()
 			logPath := t.logPath
 			t.mu.Unlock()
-			t.appendMarkedLog(logPath, "[RX 命中 "+at+"] 命令 "+strconv.Itoa(i+1)+
-				"（RX \""+formatCmdLogText(cmd.Text, false)+"\"）\n")
+			a.note(logPath, at, "[RX 命中 "+at+"] 命令 "+strconv.Itoa(i+1)+
+				"（RX \""+formatCmdLogText(cmd.Text, false)+"\"）")
 		} else {
 			// TX：统一走 encodeCmdPayload —— HEX 按字节解析，文本展开 {ENTER} / {UP} 之类功能键标记，
 			// 再按 Enter 决定是否补一个 \r（命令后面常带空格，直接拼接会识别不到）。
@@ -1022,6 +1023,20 @@ func (a *App) sendBytes(text string, asHex, withEnter bool) error {
 
 // taskSendHook 只给测试用：替换真正的发送实现，便于断言发出的字节。
 var taskSendHook func(string) string
+
+// noteHook 只给测试用：接住会话标记（命中 / 使能），避免依赖 Wails 上下文。
+// 为 nil 时走 a.emitTaskNote 推给界面。
+var noteHook func(at, text string)
+
+// note 写一行会话标记：既进日志文件，也推事件给界面（终端里显示成带色注释行）。
+func (a *App) note(logPath, at, text string) {
+	a.task.appendMarkedLog(logPath, text+"\n")
+	if noteHook != nil {
+		noteHook(at, text)
+		return
+	}
+	a.emitTaskNote(at, text)
+}
 
 // savePowerEnabled 控制“保存功耗”是否可用。
 // 当前版本按需求把它固定在“关”：界面置灰，CSV 采样也不会启动。

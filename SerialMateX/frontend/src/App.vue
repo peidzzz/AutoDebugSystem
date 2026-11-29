@@ -1795,6 +1795,12 @@ onMounted(async () => {
     pushTxLine(String(data.text ?? ''), String(data.time ?? ''));
   });
 
+  // 任务侧的会话标记（命中 / 使能）：后端已经把整行拼好，直接写进终端
+  EventsOn("task-note", (data: any) => {
+    if (!data) return;
+    writeNote(String(data.text ?? ''), 36);
+  });
+
   EventsOn("serial-error", (err) => {
     console.error("Connection error:", err);
     isConnected.value = false;
@@ -2230,9 +2236,11 @@ const writeTermBytes = (bytes: number[]) => {
   term.write(new Uint8Array(bytes));
 };
 
-// 会话标记行（TX / RX 命中 / PWR）：暗色小字，前后换行保证不接在设备半行后面
+// 会话标记行（TX / RX 命中 / PWR）：暗色小字，前后换行保证不接在设备半行后面。
+// 关闭后终端只剩设备原始输出，拿去对照设备屏幕时更干净。
+const showNotes = ref(true);
 const writeNote = (text: string, color = 32) => {
-  if (!term) return;
+  if (!term || !showNotes.value) return;
   term.write('\r\n' + `\x1b[2;${color}m${text}\x1b[0m` + '\r\n');
 };
 </script>
@@ -2673,6 +2681,15 @@ const writeNote = (text: string, color = 32) => {
               <button @click="showChart = false" :class="{ 'is-on': !showChart }">Text</button>
               <button disabled title="暂未开放" :class="{ 'is-on': showChart }">Plot</button>
             </div>
+            <button
+              @click="showNotes = !showNotes"
+              class="switch switch--mini"
+              :class="{ 'is-on': showNotes }"
+              :title="showNotes ? '隐藏 TX / 命中 / 使能标记行' : '显示 TX / 命中 / 使能标记行'"
+            >
+              <span class="switch-knob"></span>
+              <span class="switch-text">{{ showNotes ? '标记' : '干净' }}</span>
+            </button>
             <button @click="clearReceive" title="清空" class="icon-btn clear-btn">
               <svg class="broom-icon" :class="{ 'broom-clicked': isBroomClicked }" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4-4 10-10a2.83 2.83 0 0 1 4 4L7 21Z"></path><path d="m11 9 4 4"></path><path d="M3 21h18"></path></svg>
             </button>
@@ -3903,6 +3920,10 @@ const writeNote = (text: string, color = 32) => {
   transition: background 0.14s, border-color 0.14s;
 }
 .switch:hover:not(:disabled) { background: var(--hover); }
+/* RX 标题栏里的缩小版：只用来开关会话标记行 */
+.switch--mini { height: 20px; padding: 0 5px 0 2px; gap: 5px; }
+.switch--mini .switch-knob { width: 22px; height: 13px; }
+.switch--mini .switch-text { font-size: 10px; letter-spacing: 0.04em; }
 .switch-knob {
   position: relative;
   width: 26px;
