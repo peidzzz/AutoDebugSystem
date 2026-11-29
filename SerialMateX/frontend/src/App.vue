@@ -1635,8 +1635,10 @@ const applySkin = (id: SkinId) => {
   Object.assign(theme, skin.theme);
   try { localStorage.setItem(SKIN_STORAGE_KEY, id); } catch { /* 忽略存储失败 */ }
   syncUiBackground(skin.theme.bgMain);
-  // 终端的 ANSI 色彩板依赖皮肤底色，换肤后要立刻重算，否则黑底上还是浅色板
+  // 终端的 ANSI 色彩板依赖皮肤底色，换肤后要立刻重算，否则黑底上还是浅色板。
+// cssVars 是 Vue 响应式写进 DOM 的，等这一拍渲染完再读，否则读到的是旧配色。
   applyTermTheme();
+  void nextTick(() => applyTermTheme());
   showSkinPanel.value = false;
 };
 
