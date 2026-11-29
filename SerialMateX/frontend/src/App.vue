@@ -1070,65 +1070,6 @@ const fitTerminal = () => {
   });
 };
 
-// --- RX 行视图（与 receivedData 的终端缓冲并行）---
-// 行视图只负责"一行一条"的结构化展示：RX 按 \n 切行，TX（任务发出的命令）另起一行并打时间戳。
-// 它与下面的 receivedData 管道互不替代，Hex 显示仍然看 receivedData。
-interface RxSeg { text: string; fg: number; bold: boolean; inverse: boolean }
-interface LogLine { id: number; dir: 'rx' | 'tx'; text: string; time: string; segs?: RxSeg[] }
-const MAX_LOG_LINES = 2000;
-const transcript = ref<LogLine[]>([]);
-// 单调递增的行号：到 2000 行上限开始裁剪时 :key 不会整体错位（否则整表每行都要重新 patch）
-let logSeq = 0;
-// 行视图按「列」建模：一格一列，全角字符占 2 列（右格 cont=true）。
-// 终端删一个汉字要退 2 列，按字符建模会把前一个字一起删掉，看起来就是"每个字被拆成两半"。
-type RxCell = { ch: string; fg: number; bold: boolean; inverse: boolean; cont: boolean };
-type RxStyle = { fg: number; bold: boolean; inverse: boolean };
-const DEFAULT_STYLE: RxStyle = { fg: -1, bold: false, inverse: false };
-let rxLineCells: RxCell[] = [];
-let rxLineCursor = 0;
-let rxStyle: RxStyle = { ...DEFAULT_STYLE };
-// 这条未换行的 RX 行显示在 transcript 的哪一行上（-1 = 当前没有未换行的行）
-let rxOpenIdx = -1;
-// 单行最长字符数：下位机长时间不换行时只保留尾部，避免一条行无限增长拖垮渲染
-const MAX_LOG_LINE_CHARS = 4096;
-// 光标右移的上限（与后端 vtMaxRunes 同量级）：ESC[100000000C 不能把行撑成几百万格
-const RX_MAX_COLS = 16384;
-// 行视图用自己的解码器：receivedData 那支是流式状态（{stream:true}），两边共用一个会互相推进多字节状态
-const lineDecoder = new TextDecoder('utf-8');
-// 接收区空态提示：行视图是 div，用不了 ::placeholder，Hex 的 textarea 复用同一句话
-const RX_HINT = '点击这里后直接键入即可发送（Enter 发回车、↑/↓ 翻历史、←/→/Home/End 移动光标、Backspace/Delete 行内编辑、PgUp/PgDn/Esc 发转义序列、Ctrl+字母 发 0x01–0x1A；选中文本可 Ctrl+C 复制、Ctrl+V 直接发给下位机）';
-
-// 功能键按 xterm 的转义序列原样发出：下位机的 shell（letter-shell 等）认这一套
-const ESC_KEYS: Record<string, string> = {
-  Escape: '\x1b',
-  Delete: '\x1b[3~',
-  ArrowLeft: '\x1b[D',
-  ArrowRight: '\x1b[C',
-  Home: '\x1b[H',
-  End: '\x1b[F',
-  PageUp: '\x1b[5~',
-  PageDown: '\x1b[6~',
-};
-
-const nowHms = (): string => new Date().toTimeString().slice(0, 8);
-
-// 超长行只保留尾部：完整行和未换行的尾巴都走这里，避免单行无限增长拖垮渲染
-const clampLineText = (text: string): string =>
-  text.length > MAX_LOG_LINE_CHARS ? text.slice(-MAX_LOG_LINE_CHARS) : text;
-
-const appendLogLine = (dir: 'rx' | 'tx', text: string, time = '', segs?: RxSeg[]) => {
-  const line: LogLine = { id: ++logSeq, dir, text: clampLineText(text), time };
-  // 只有在真的带颜色/加粗时才存分段：纯文本行继续走 {{ line.text }}，少一层 span
-  if (segs && segs.length && segs.some((s) => s.fg >= 0 || s.bold || s.inverse)) line.segs = segs;
-  transcript.value.push(line);
-  if (transcript.value.length > MAX_LOG_LINES) {
-    const dropped = transcript.value.length - MAX_LOG_LINES;
-    transcript.value.splice(0, dropped);
-    // 超长裁剪会挪动下标：未换行的行跟着前移，被裁掉时视为已收尾
-    if (rxOpenIdx >= 0) rxOpenIdx = Math.max(-1, rxOpenIdx - dropped);
-  }
-};
-
 // 与后端 SerialMateX/vttext.go 的 vtuRuneWidth 同一张宽度表：0 = 不占列，2 = 全角占两列
 const charWidth = (ch: string): number => {
   const cp = ch.codePointAt(0) ?? 0;
@@ -1160,250 +1101,36 @@ const charWidth = (ch: string): number => {
   return 1;
 };
 
-const blankCell = (): RxCell => ({ ch: ' ', fg: -1, bold: false, inverse: false, cont: false });
-
-const ensureCols = (n: number) => {
-  while (rxLineCells.length < n) rxLineCells.push(blankCell());
-};
-
-// 写一格之前先把这一格清干净：命中宽字符的右半格要连带清掉左半格，反之亦然，
-// 否则行里会留下"半个汉字"
-const clearAt = (i: number) => {
-  if (i < 0 || i >= rxLineCells.length) return;
-  if (rxLineCells[i].cont) {
-    if (i > 0) rxLineCells[i - 1] = blankCell();
-    rxLineCells[i] = blankCell();
-    return;
-  }
-  rxLineCells[i] = blankCell();
-  if (i + 1 < rxLineCells.length && rxLineCells[i + 1].cont) rxLineCells[i + 1] = blankCell();
-};
-
-const putCell = (ch: string) => {
-  const width = charWidth(ch);
-  if (width === 0) return;
-  ensureCols(rxLineCursor + width);
-  clearAt(rxLineCursor);
-  if (width === 2) clearAt(rxLineCursor + 1);
-  rxLineCells[rxLineCursor] = { ch, fg: rxStyle.fg, bold: rxStyle.bold, inverse: rxStyle.inverse, cont: false };
-  if (width === 2) {
-    rxLineCells[rxLineCursor + 1] = { ch: '', fg: rxStyle.fg, bold: rxStyle.bold, inverse: rxStyle.inverse, cont: true };
-  }
-  rxLineCursor += width;
-};
-
-// ESC[nK：0 从光标擦到行尾、1 从行首擦到光标（含光标那一格）、2 整行清空
-const eraseLine = (mode: number) => {
-  if (mode === 2) {
-    rxLineCells = [];
-    rxLineCursor = 0;
-    return;
-  }
-  if (mode === 1) {
-    // 与后端一致：清到光标那一格为止；最后一格若是宽字符右半格，clearAt 会连同左半格一起清
-    ensureCols(rxLineCursor + 1);
-    const end = Math.min(rxLineCursor, rxLineCells.length - 1);
-    for (let i = 0; i <= end; i++) clearAt(i);
-    return;
-  }
-  if (rxLineCursor < rxLineCells.length) rxLineCells.length = rxLineCursor;
-};
-
-// 光标落在宽字符右半格上就再退一格，和后端 alignCursor 保持一致
-const alignCursor = () => {
-  if (rxLineCursor > 0 && rxLineCells[rxLineCursor]?.cont) rxLineCursor -= 1;
-};
-
-// SGR 只取 16 色前景 + 粗体 + 反显；背景色与真彩吞掉（接收区是浅色底，抹上深色底反而更难读）
-const applySgr = (params: string) => {
-  const nums = params === '' ? [0] : params.split(';').map((p) => (p === '' ? 0 : Number.parseInt(p, 10)));
-  for (let i = 0; i < nums.length; i++) {
-    const n = nums[i];
-    if (!Number.isFinite(n)) continue;
-    if (n === 0) rxStyle = { ...DEFAULT_STYLE };
-    else if (n === 1) rxStyle.bold = true;
-    else if (n === 22) rxStyle.bold = false;
-    else if (n === 7) rxStyle.inverse = true;
-    else if (n === 27) rxStyle.inverse = false;
-    else if (n === 39) rxStyle.fg = -1;
-    else if (n >= 30 && n <= 37) rxStyle.fg = n - 30;
-    else if (n >= 90 && n <= 97) rxStyle.fg = n - 90 + 8;
-    else if (n === 38 || n === 48 || n === 58) {
-      // 38;5;N / 38;2;R;G;B：只吞参数，不着色
-      if (nums[i + 1] === 5) i += 2;
-      else if (nums[i + 1] === 2) i += 4;
-    }
-  }
-};
-
-// 与后端 csiArg 一致：参数为空或不是纯数字 → 缺省值；参数 0 就是 0（不是缺省值）
-const csiArg = (params: string, fallback: number): number => {
-  const first = (params.split(';')[0] ?? '').trim();
-  if (first === '' || !/^\d+$/.test(first)) return fallback;
-  return Number.parseInt(first, 10);
-};
-
-const execCSI = (final: string, params: string) => {
-  if (final === 'm') { applySgr(params); return; }
-  if (final === 'K') { eraseLine(csiArg(params, 0)); return; }
-  if (final === 'J') { rxLineCells = []; rxLineCursor = 0; return; }
-  if (final === 'D') {
-    rxLineCursor = Math.max(0, rxLineCursor - csiArg(params, 1));
-    alignCursor();
-    return;
-  }
-  if (final === 'C') {
-    rxLineCursor = Math.min(RX_MAX_COLS, rxLineCursor + csiArg(params, 1));
-    ensureCols(rxLineCursor);
-    return;
-  }
-  if (final === 'G') {
-    rxLineCursor = Math.max(0, Math.min(RX_MAX_COLS, csiArg(params, 1) - 1));
-    ensureCols(rxLineCursor);
-    return;
-  }
-  // 其余（光标上下移、清屏、模式设置…）只吞：它们不影响本行文本
-};
-
-// 把一行按样式切成若干段：相邻同一样式的格子合并，渲染时每段一个 span
-const buildSegs = (): RxSeg[] => {
-  const segs: RxSeg[] = [];
-  for (const cell of rxLineCells) {
-    if (cell.cont) continue;
-    const last = segs[segs.length - 1];
-    if (last && last.fg === cell.fg && last.bold === cell.bold && last.inverse === cell.inverse) {
-      last.text += cell.ch;
-    } else {
-      segs.push({ text: cell.ch, fg: cell.fg, bold: cell.bold, inverse: cell.inverse });
-    }
-  }
-  return segs;
-};
-
-// 跳过宽字符的右半格，只拼左半格的字符
-const rxLineText = (): string => rxLineCells.filter((c) => !c.cont).map((c) => c.ch).join('');
-
-// 一直不换行时只保留尾部；不能把宽字符劈开，所以裁剪点要往后对齐到整字边界
-const trimRxLine = () => {
-  if (rxLineCells.length <= MAX_LOG_LINE_CHARS) return;
-  let dropped = rxLineCells.length - MAX_LOG_LINE_CHARS;
-  while (dropped < rxLineCells.length && rxLineCells[dropped]?.cont) dropped++;
-  rxLineCells.splice(0, dropped);
-  rxLineCursor = Math.max(0, rxLineCursor - dropped);
-};
-
-// 未换行的行先挂到 transcript 上（下位机提示符常常不带换行），后续 chunk 就地改写这一行
-const syncRxPendingLine = () => {
-  trimRxLine();
-  const text = clampLineText(rxLineText());
-  const segs = buildSegs();
-  const styled = segs.some((s) => s.fg >= 0 || s.bold || s.inverse);
-  if (rxOpenIdx >= 0) {
-    // 退格删空时也要同步成空行，否则屏幕上留着已经删掉的字符
-    const line = transcript.value[rxOpenIdx];
-    line.text = text;
-    if (styled) line.segs = segs;
-    else delete line.segs;
-  } else if (text) {
-    appendLogLine('rx', text, '', segs);
-    rxOpenIdx = transcript.value.length - 1;
-  }
-};
-
-// 收到 \n：把当前行收尾。已经显示过的按行号改写，从没显示过的补一行（空行也要保留）
-const finishRxLine = () => {
-  trimRxLine(); // 单次 chunk 就超长的行，segs 也要跟着截
-  const text = clampLineText(rxLineText());
-  const segs = buildSegs();
-  const styled = segs.some((s) => s.fg >= 0 || s.bold || s.inverse);
-  if (rxOpenIdx >= 0) {
-    const line = transcript.value[rxOpenIdx];
-    line.text = text;
-    if (styled) line.segs = segs;
-    else delete line.segs;
-  } else {
-    appendLogLine('rx', text, '', segs);
-  }
-  rxOpenIdx = -1;
-  rxLineCells = [];
-  rxLineCursor = 0;
-  // rxStyle 不重置：SGR 状态跨行保持，与终端一致
-};
-
-// 行视图按终端语义解释字节流：控制序列一律不显示，颜色只取 SGR。规则与后端 vttext.go 一致：
-//   \n 收尾换行；\r 光标回行首（后续字符覆盖本行，进度条刷新靠这个）；\t 补到 8 的倍数；
-//   \b / 0x7F 只把光标左移一格（readline 的退格是 "\b 空格 ESC[K"，靠后两个真正擦掉字符）；
-//   ESC 序列进状态机解析，CSI 的 K/D/C/G/J 与 m 生效，OSC 吞到 BEL，其它只吞。
-let vtState: 0 | 1 | 2 | 3 | 4 = 0;
-let vtParams = '';
-
-const vtFeed = (chunk: string) => {
-  if (!chunk) return;
-  for (const ch of chunk) {
-    if (vtState === 0) {
-      if (ch === '\n') {
-        finishRxLine();
-      } else if (ch === '\r') {
-        rxLineCursor = 0;
-      } else if (ch === '\b' || ch === '\u007f') {
-        if (rxLineCursor > 0) rxLineCursor -= 1;
-      } else if (ch === '\t') {
-        const next = (Math.floor(rxLineCursor / 8) + 1) * 8;
-        ensureCols(next);
-        rxLineCursor = next;
-      } else if (ch === '\x1b') {
-        vtState = 1;
-      } else if ((ch.codePointAt(0) ?? 0) >= 0x20) {
-        putCell(ch);
-      }
-      continue;
-    }
-    if (vtState === 1) {
-      if (ch === '[') {
-        vtState = 2;
-        vtParams = '';
-      } else if (ch === ']') {
-        vtState = 3;
-      } else if (ch === '\x1b') {
-        // 连着两个 ESC：重新开始一个序列，别把后面的 [K 当正文
-        vtState = 1;
-      } else if (ch >= ' ' && ch <= '/') {
-        // ESC ( B 这类中间字节：整段吞掉
-      } else {
-        vtState = 0;
-      }
-      continue;
-    }
-    if (vtState === 2) {
-      const code = ch.codePointAt(0) ?? 0;
-      if (code >= 0x20 && code <= 0x3f) {
-        if (vtParams.length < 32) vtParams += ch;
-      } else if (code >= 0x40 && code <= 0x7e) {
-        execCSI(ch, vtParams);
-        vtState = 0;
-      } else {
-        vtState = 0;
-      }
-      continue;
-    }
-    if (vtState === 3) {
-      if (ch === '\x07') vtState = 0;
-      else if (ch === '\x1b') vtState = 4;
-      continue;
-    }
-    // vtState === 4：OSC 里的 ESC，遇到反斜杠才算结束，否则回到 OSC 继续吞
-    vtState = ch === '\\' ? 0 : 3;
-  }
-  syncRxPendingLine();
-  // 滚屏交给调用方：一批数据处理完只滚一次，这里不重复排 nextTick
-};
-
 const pushTxLine = (text: string, time?: string) => {
-  // 未换行的 RX 行原样留在上面（只是后面多了这一条 TX），后面的 RX 继续按行号续写它，
-  // 所以这里不用动 pending，也不会把同一段文字显示两遍
-  appendLogLine('tx', text, time || nowHms());
-  scrollLogToEnd();
+  // 任务发出的命令写成一条绿色注释行：前后各补一个换行，避免接在设备半行后面
+  writeNote(`[TX ${time || nowHms()}] ${text}`, 32);
+  scrollToBottom();
 };
+
+const nowHms = (): string => {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+};
+
+// 单行编辑缓冲的最大长度（Hex 视图的历史回溯与按键处理仍用它）
+const MAX_LOG_LINE_CHARS = 4096;
+
+// Hex 视图是字节流，不是行编辑器：这些键位照旧发转义序列
+const ESC_KEYS: Record<string, string> = {
+  ArrowUp: '\x1b[A',
+  ArrowDown: '\x1b[B',
+  ArrowRight: '\x1b[C',
+  ArrowLeft: '\x1b[D',
+  Home: '\x1b[H',
+  End: '\x1b[F',
+  PageUp: '\x1b[5~',
+  PageDown: '\x1b[6~',
+  Delete: '\x1b[3~',
+  Insert: '\x1b[2~',
+  Escape: '\x1b',
+};
+
+const RX_HINT = '点击这里后直接键入即可发送（Enter 发回车、↑/↓ 翻历史、Backspace 发 0x7F、Esc/Delete/←/→/Home/End/PgUp/PgDn 发转义序列、Ctrl+字母 发 0x01–0x1A；选中文本可 Ctrl+C 复制、Ctrl+V 直接发给下位机）';
 
 // 滚到底：只在"自动滚屏"打开时生效，等 DOM 更新完再设 scrollTop
 const scrollLogToEnd = () => {
@@ -1908,22 +1635,17 @@ const processIncomingBatch = (): number => {
              rawDataBuffer.value.splice(0, overflow);
         }
 
-        // 3. 更新 receivedData (显示文本) 与行视图
-        // 行视图单独解码（自己的解码器实例，不推进 receivedData 的流式状态）；两种视图下都维护，
-        // 否则 Hex 期间收到的内容在切回文本时会凭空消失
-        const transcriptText = lineDecoder.decode(new Uint8Array(consolidatedBytes), { stream: true });
+        // 3. 终端：xterm 自己解码 UTF-8、自己维护屏幕与光标。跨分片的半个字符、
+        //    控制序列（含全屏程序的定位序列）都由它内部处理，我们不再拼接文本
+        writeTermBytes(consolidatedBytes);
+
+        // Hex 视图的文本只在 Hex 模式维护；切回文本后会由 watch(showHex) 从 rawDataBuffer 重建
         if (showHex.value) {
              receivedData.value += formatData(consolidatedBytes, true);
-        } else {
-             // 文本模式按终端语义累加：退格删字符、CR/LF 归一、其余控制字符丢弃
-             receivedData.value = applyTerminalChars(receivedData.value, formatData(consolidatedBytes, false));
-        }
-        // 行视图走完整的终端语义（含 ESC 序列解析），与后端 vttext.go 一致
-        vtFeed(transcriptText);
-
-        // 截断
-        if (receivedData.value.length > MAX_BUFFER_SIZE) {
-            receivedData.value = receivedData.value.slice(receivedData.value.length - MAX_BUFFER_SIZE);
+             // 截断
+             if (receivedData.value.length > MAX_BUFFER_SIZE) {
+                 receivedData.value = receivedData.value.slice(receivedData.value.length - MAX_BUFFER_SIZE);
+             }
         }
 
         // 4. 更新计数
@@ -2517,21 +2239,11 @@ const isBroomClicked = ref(false);
 let broomAnimationTimer: ReturnType<typeof setTimeout> | null = null;
 
 const clearReceive = () => {
+  // 终端自己复位（清屏 + 复位状态，包括退出备用屏）
+  term?.reset();
   receivedData.value = '';
   rawDataBuffer.value = [];
   rxCount.value = 0;
-  // 行视图也要一起清，否则清空后旧行还挂在屏幕上
-  transcript.value = [];
-  rxLineCells = [];
-  rxLineCursor = 0;
-  rxOpenIdx = -1;
-  rxCursor.value = 0;
-  // 本地已键入但设备还没回显的内容也要一起清，否则清空后按退格会去擦不存在的字
-  rxLineBuffer.value = '';
-  // 终端状态机与颜色状态也复位：否则半截 ESC 序列会串到清空后的第一行里
-  vtState = 0;
-  vtParams = '';
-  rxStyle = { ...DEFAULT_STYLE };
   // 清除之前的定时器（如果存在）
   if (broomAnimationTimer) {
     clearTimeout(broomAnimationTimer);
@@ -2558,8 +2270,25 @@ watch(showHex, () => {
   receivedData.value = formatData(rawDataBuffer.value, showHex.value);
 });
 
-// 旧调用点（终端键入 / TX 发送后）沿用同一套滚到底逻辑，行视图和 Hex 视图都适用
-const scrollToBottom = () => scrollLogToEnd();
+// 旧调用点（终端键入 / TX 发送后）沿用同一套滚到底逻辑
+const scrollToBottom = () => {
+  if (showHex.value) {
+    scrollLogToEnd();
+    return;
+  }
+  term?.scrollToBottom();
+};
+
+const writeTermBytes = (bytes: number[]) => {
+  if (!term || bytes.length === 0) return;
+  term.write(new Uint8Array(bytes));
+};
+
+// 会话标记行（TX / RX 命中 / PWR）：暗色小字，前后换行保证不接在设备半行后面
+const writeNote = (text: string, color = 32) => {
+  if (!term) return;
+  term.write('\r\n' + `\x1b[2;${color}m${text}\x1b[0m` + '\r\n');
+};
 </script>
 
 <template>
@@ -4363,124 +4092,6 @@ const scrollToBottom = () => scrollLogToEnd();
 .rx-term .xterm-viewport { background: transparent !important; }
 .rx-term .xterm-screen { padding-right: 4px; }
 
-/* 行视图：RX 逐行铺开，TX（任务发出的命令）用主色加粗并带发送时间；Hex 模式仍用上面的 .rx-text */
-.rx-log {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  overflow: auto;
-  background: color-mix(in srgb, var(--field) 62%, var(--card));
-  padding: 12px 16px;
-  border: 0;
-  outline: none;
-  color: var(--text-main);
-  font-family: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
-  font-size: 12px;
-  line-height: 1.72;
-  cursor: text;
-  /* 根节点是 select-none（避免拖窗口时选中整页），接收区要能选文字才能 Ctrl+C 复制 */
-  -webkit-user-select: text;
-  user-select: text;
-}
-/* 三栏面板本身有 1px 描边，接收区再套 2px 焦点环只会漏出顶边一条线（左右下都被面板裁掉）；
-   focus-visible 又因为 role=textbox 在键入时必然命中，所以这里显式关掉，避免"标题框下面出现一根线" */
-.rx-log:focus,
-.rx-log:focus-visible,
-.rx-text:focus,
-.rx-text:focus-visible {
-  outline: none;
-}
-.rx-line {
-  min-height: 1.72em; /* 空行也要占一行高度，否则接收里的空行会被吃掉 */
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.rx-line.is-tx { color: var(--col-primary); font-weight: 600; }
-.rx-tag { opacity: .55; margin-right: 8px; font-size: 10.5px; }
-/* 输入光标：行内编辑时画在当前未完成行（或日志末尾的合成输入行）里，
-   1px 竖线 + 闪烁；reduced-motion 下不闪，只保留一条静止竖线。 */
-.rx-line--input { min-height: 1.72em; }
-.rx-caret {
-  display: inline-block;
-  width: 1px;
-  height: 1.05em;
-  vertical-align: -0.16em;
-  background: var(--col-primary);
-  animation: rx-caret-blink 1.06s steps(1, end) infinite;
-}
-@keyframes rx-caret-blink {
-  0%, 49.99% { opacity: 1; }
-  50%, 100% { opacity: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rx-caret { animation: none; opacity: 1; }
-}
-/* 接收区的 ANSI 16 色：按浅色日志面调暗过（xterm 原始色板在米色底上太刺眼，
-   其中 white/bright-white 若不压暗就完全看不见）。SGR 只映射前景色，背景色一律忽略。 */
-.rx-log {
-  --ansi-0: #3d3d3d;
-  --ansi-1: #c0392b;
-  --ansi-2: #2f7d4f;
-  --ansi-3: #9a7418;
-  --ansi-4: #2a63b5;
-  --ansi-5: #8e44ad;
-  --ansi-6: #1f7a8c;
-  --ansi-7: #7a7a7a;
-  --ansi-8: #666666;
-  --ansi-9: #e04b3b;
-  --ansi-10: #3fa06a;
-  --ansi-11: #b8912a;
-  --ansi-12: #4a86d6;
-  --ansi-13: #a95fc4;
-  --ansi-14: #2b9aaa;
-  --ansi-15: #5f5f5f;
-}
-.rx-fg-0 { color: var(--ansi-0); }
-.rx-fg-1 { color: var(--ansi-1); }
-.rx-fg-2 { color: var(--ansi-2); }
-.rx-fg-3 { color: var(--ansi-3); }
-.rx-fg-4 { color: var(--ansi-4); }
-.rx-fg-5 { color: var(--ansi-5); }
-.rx-fg-6 { color: var(--ansi-6); }
-.rx-fg-7 { color: var(--ansi-7); }
-.rx-fg-8 { color: var(--ansi-8); }
-.rx-fg-9 { color: var(--ansi-9); }
-.rx-fg-10 { color: var(--ansi-10); }
-.rx-fg-11 { color: var(--ansi-11); }
-.rx-fg-12 { color: var(--ansi-12); }
-.rx-fg-13 { color: var(--ansi-13); }
-.rx-fg-14 { color: var(--ansi-14); }
-.rx-fg-15 { color: var(--ansi-15); }
-.rx-seg.is-bold { font-weight: 600; }
-/* 反显：前景取不透明的窗口底色，别用 --card（部分皮肤是半透明的，反显会糊掉） */
-.rx-seg.is-inv { background: var(--text-main); color: var(--bg-main); }
-/* 深色皮肤用更亮的一套，否则黑底上的暗色文字读不出来 */
-[data-skin="cyberpunk"] .rx-log,
-[data-skin="ai-native"] .rx-log {
-  --ansi-0: #0b1014;
-  --ansi-1: #ff5f56;
-  --ansi-2: #3ddc84;
-  --ansi-3: #ffd166;
-  --ansi-4: #5aa9ff;
-  --ansi-5: #c792ea;
-  --ansi-6: #4dd0e1;
-  --ansi-7: #c9d1d9;
-  --ansi-8: #6b7280;
-  --ansi-9: #ff8a80;
-  --ansi-10: #7ee787;
-  --ansi-11: #ffe08a;
-  --ansi-12: #82b1ff;
-  --ansi-13: #d7a6f5;
-  --ansi-14: #7fe3f0;
-  --ansi-15: #ffffff;
-}
-.rx-empty {
-  color: var(--text-sub);
-  opacity: .82;
-  /* 空态提示不参与选择：否则日志为空时 Ctrl+A / Ctrl+C 会把它当成"有选中"而不发 0x03 */
-  -webkit-user-select: none;
-  user-select: none;
-}
 .chart-wrap { flex: 1; min-height: 0; padding: 8px; }
 .chart { width: 100%; height: 100%; }
 
