@@ -634,7 +634,7 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 				break
 			}
 			atEnable := time.Now().Format("15:04:05")
-				a.note(logPath, atEnable, "[PWR "+atEnable+"] 已发送使能命令")
+			a.note(logPath, atEnable, "[PWR "+atEnable+"] 已发送使能命令")
 		}
 
 		// 上电：第一轮若“初始状态”为开，则不发 ON 命令，直接进入运行。

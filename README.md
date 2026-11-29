@@ -67,7 +67,7 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
 
 * **SERIAL**：串口参数（端口 / 波特率 / 数据位 / 停止位 / 校验位）、Hex 显示、自动滚屏；
 * **NETWORK**（左上角 `≡` 菜单）：TCP Client / TCP Server / UDP；
-* **RX MONITOR**：终端视图（xterm.js，回滚 5000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、`↑/↓` 翻历史、`PgUp/PgDn/Esc` 发转义序列、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；
+* **RX MONITOR**：终端视图（xterm.js，回滚 5000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、方向键 / `PgUp` / `PgDn` / `Esc` 原样转发转义序列（由下位机解释）、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；
 * **窗口**：启动与最小尺寸均为 1280×820——终端至少要 80 列才能正确显示 `minicom` 这类全屏程序，再窄就会折行；
 * **TX EDITOR**：单行输入、回车发送、`↑/↓` 历史，底部细长按钮展开 / 收起；
 * **AUTO CMD**（右侧栏）：

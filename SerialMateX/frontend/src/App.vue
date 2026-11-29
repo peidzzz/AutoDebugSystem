@@ -902,29 +902,6 @@ const receivedData = ref<string>('');
 // 使用 shallowRef，这样 Vue 不会深度监听数组内部的每一个数字
 const rawDataBuffer = shallowRef<number[]>([]);
 
-// 把收到的原始文本按“终端”语义写进显示缓冲：
-//   \b(S) 退格 → 删掉上一个字符（下位机回显 "\b \b" 就变成真正的删字符）
-//   \r    回车 → 与后面的 \n 合并成一个换行，单独的 \r 也当换行
-//   其它不可打印控制字符直接丢弃，避免在文本框里显示成方框/乱码
-const applyTerminalChars = (buffer: string, chunk: string): string => {
-  let out = buffer;
-  for (let i = 0; i < chunk.length; i++) {
-    const ch = chunk[i];
-    const code = ch.charCodeAt(0);
-    if (ch === '\b') {
-      if (out.length > 0 && out[out.length - 1] !== '\n') out = out.slice(0, -1);
-      continue;
-    }
-    if (ch === '\r') {
-      if (chunk[i + 1] === '\n') continue; // 交给后面的 \n 落行
-      out += '\n';
-      continue;
-    }
-    if (code < 0x20 && ch !== '\n' && ch !== '\t') continue;
-    out += ch;
-  }
-  return out;
-};
 
 // 注意：使用 shallowRef 后，push 不会触发视图更新，
 // 但因为你的 rawDataBuffer 主要是给 watch(showHex) 用的，
@@ -1105,14 +1082,16 @@ const mountTerminal = () => {
   });
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
-    // Enter 跟随行尾设置（CRLF 设备要发 \r\n），不能让 xterm 发裸 \r
+    // 输入法组合中的 Enter 是「上屏」，交给 IME 处理
+    if (e.isComposing || e.keyCode === 229) return true;
+    // Enter 跟随行尾设置（rxEnterBytes 按 EOL 决定发 \r 还是 \n）
     if (e.key === 'Enter') {
       e.preventDefault();
       void sendRaw(rxEnterBytes());
       return false;
     }
     // Ctrl+V 读系统剪贴板并按行发送：终端里粘贴 = 直接把文本发给下位机
-    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.key === 'v' || e.key === 'V')) {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'v' || e.key === 'V')) {
       // 必须拦掉浏览器默认粘贴：否则 xterm 的 textarea 还会再吃一次 paste 事件，发两遍
       e.preventDefault();
       void pasteFromClipboard();
@@ -1855,10 +1834,13 @@ onMounted(async () => {
     pushTxLine(String(data.text ?? ''), String(data.time ?? ''));
   });
 
-  // 任务侧的会话标记（命中 / 使能）：后端已经把整行拼好，直接写进终端
+  // 任务侧的会话标记（命中 / 使能）：后端已经把整行拼好，直接写进终端。
+  // 同样要先 drain：命中标记说的是刚收到的那批字节，不 drain 就会排到它的正文前面。
   EventsOn("task-note", (data: any) => {
     if (!data) return;
-    writeNote(String(data.text ?? ''), 36);
+    processIncomingBatch();
+    const text = String(data.text ?? '');
+    writeNote(text, text.startsWith('[PWR') ? 33 : 36);
   });
 
   EventsOn("serial-error", (err) => {
@@ -1897,6 +1879,7 @@ onUnmounted(() => {
   termObserver?.disconnect();
   termObserver = null;
   term?.dispose();
+  delete (window as any).__rxTerm;
   term = null;
   termFit = null;
 });
@@ -2152,12 +2135,9 @@ const onRxKeydown = async (e: KeyboardEvent) => {
 
   // Ctrl+C：有选中文本时是“复制”，交给浏览器；没有选中才当作打断发送 0x03
   if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'c' || e.key === 'C')) {
-    // 行视图是普通 div，没有 selectionStart；textarea（Hex 视图）里选中的文字也不进
-    // window.getSelection()，所以两种元素分开判断
+    // 这个 handler 现在只服务 Hex 视图的 textarea；终端视图的复制走 Ctrl+C / Ctrl+Shift+C
     const el = e.target as HTMLElement | null;
-    const hasSelection = el instanceof HTMLTextAreaElement
-      ? el.selectionStart !== el.selectionEnd
-      : !!window.getSelection()?.toString();
+    const hasSelection = el instanceof HTMLTextAreaElement && el.selectionStart !== el.selectionEnd;
     if (hasSelection) return;
     e.preventDefault();
     rxLineBuffer.value = '';
@@ -2251,8 +2231,13 @@ const isBroomClicked = ref(false);
 let broomAnimationTimer: ReturnType<typeof setTimeout> | null = null;
 
 const clearReceive = () => {
-  // 终端自己复位（清屏 + 复位状态，包括退出备用屏）
+  // reset() 复位终端状态（含退出备用屏），clear() 连回滚缓冲一起清掉，
+  // 否则清空后往上滚还能看到旧行，而计数已经是 0。
   term?.reset();
+  term?.clear();
+  // Hex 视图的行缓冲也要复位：清空后按退格不能去擦一份不存在的行
+  rxLineBuffer.value = '';
+  rxCursor.value = 0;
   receivedData.value = '';
   rawDataBuffer.value = [];
   rxCount.value = 0;
@@ -2295,8 +2280,11 @@ const fitTerminalSoon = () => {
 watch(showTxEditor, () => nextTick(() => fitTerminalSoon()));
 watch(mode, () => nextTick(() => fitTerminalSoon()));
 
-// 旧调用点（终端键入 / TX 发送后）沿用同一套滚到底逻辑
+// 旧调用点（终端键入 / TX 发送后）沿用同一套滚到底逻辑。
+// 自动滚屏关掉时必须真的不滚：设备一直在输出时（top / grep），
+// 用户往上翻看历史，下一次 rAF 又把他拽回底部，等于看不到任何历史。
 const scrollToBottom = () => {
+  if (!autoScroll.value) return;
   if (showHex.value) {
     scrollLogToEnd();
     return;
@@ -2314,6 +2302,8 @@ const writeTermBytes = (bytes: number[]) => {
 const showNotes = ref(true);
 const writeNote = (text: string, color = 32) => {
   if (!term || !showNotes.value) return;
+  // 备用屏（minicom 这类全屏程序）里插标记会滚动整屏、把 TUI 顶乱，直接跳过
+  if (term.buffer.active.type === 'alternate') return;
   term.write('\r\n' + `\x1b[2;${color}m${text}\x1b[0m` + '\r\n');
 };
 </script>
@@ -2773,7 +2763,7 @@ const writeNote = (text: string, color = 32) => {
           <v-chart class="chart" :option="chartOption" autoresize />
         </div>
         <!-- 文本模式：终端视图（xterm，全屏程序也能正确显示）；Hex 模式回到字节 dump -->
-        <div v-show="!showChart && !showHex" ref="termHost" class="rx-term custom-scrollbar"></div>
+        <div v-show="!showChart && !showHex" ref="termHost" class="rx-term"></div>
         <textarea v-if="showHex"
                   ref="logWindowRef"
                   readonly
@@ -4131,6 +4121,15 @@ const writeNote = (text: string, color = 32) => {
 .rx-term .xterm { height: 100%; }
 .rx-term .xterm-viewport { background: transparent !important; }
 .rx-term .xterm-screen { padding-right: 4px; }
+.rx-term .xterm-viewport::-webkit-scrollbar { width: 8px; }
+.rx-term .xterm-viewport::-webkit-scrollbar-track { background: transparent; }
+.rx-term .xterm-viewport::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-sub) 32%, transparent);
+}
+.rx-term .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--col-primary) 70%, transparent);
+}
 
 .chart-wrap { flex: 1; min-height: 0; padding: 8px; }
 .chart { width: 100%; height: 100%; }
