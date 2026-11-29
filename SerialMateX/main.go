@@ -36,8 +36,9 @@ func main() {
 		Width:  1280,
 		Height: 820,
 		// 窗口最小尺寸：左右栏各 288px + 中间栏最小 576px（左侧栏的 2 倍）；
-		// 高度以 TASK 页能完整显示 TASK STATUS 为准（客户区 768 + 标题栏余量）
-		MinWidth:  1200,
+		// 高度以 TASK 页能完整显示 TASK STATUS 为准（客户区 768 + 标题栏余量）；
+		// 宽度还要保证终端至少 80 列（minicom 默认 80×24），低于这个宽度全屏程序会折行
+		MinWidth:  1280,
 		MinHeight: 820,
 		AssetServer: &assetserver.Options{
 			Assets: assets,

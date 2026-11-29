@@ -31,6 +31,10 @@ provide(THEME_KEY, 'dark'); // Or dynamics based on app theme
 import { GetSerialPorts, OpenSerial, OpenTcpClient, OpenTcpServer, OpenUdp, Close as CloseConnection, SendData, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, SaveUIBackground } from '../wailsjs/go/main/App';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { shallowRef } from 'vue';
+import '@xterm/xterm/css/xterm.css';
+import { Terminal } from '@xterm/xterm';
+import type { ITheme } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
 
 // 设置最大缓存大小，例如 500KB 或 1MB
 // 这里的 buffer 是字节数，receivedData 是字符数
@@ -1001,6 +1005,71 @@ const logWindowRef = ref<HTMLElement | null>(null);
 const rxCount = ref(0);
 const txCount = ref(0);
 
+// --- 终端视图（xterm）---
+// 接收区由 xterm 自己维护屏幕与光标：全屏程序（minicom/top）需要的定位序列它都认，
+// 我们不再自己按列推算一行文字。Hex 视图与绘图解析仍然走 rawDataBuffer。
+const termHost = ref<HTMLDivElement | null>(null);
+let term: Terminal | null = null;
+let termFit: FitAddon | null = null;
+let termObserver: ResizeObserver | null = null;
+
+const cssVar = (name: string): string => {
+  const root = document.querySelector('.app-root');
+  if (!root) return '';
+  return getComputedStyle(root).getPropertyValue(name).trim();
+};
+
+// 先只跟皮肤底色/前景色，ANSI 16 色在 Task 5 补齐
+const themeFromCssVars = (): ITheme => ({
+  background: cssVar('--bg-main') || '#ffffff',
+  foreground: cssVar('--text-main') || '#1f2328',
+  cursor: cssVar('--col-primary') || '#2f6b58',
+  cursorAccent: cssVar('--bg-main') || '#ffffff',
+});
+
+const mountTerminal = () => {
+  if (!termHost.value || term) return;
+  term = new Terminal({
+    fontFamily: "'Cascadia Mono', Consolas, 'Courier New', monospace",
+    fontSize: 12,
+    lineHeight: 1.35,
+    cursorBlink: true,
+    scrollback: 5000,
+    // 只发 LF 的设备（MCU 的 printf("x\n")）按行视图时代的语义处理：换行并回到行首。
+    convertEol: true,
+    allowTransparency: false,
+    rightClickSelectsWord: false,
+    theme: themeFromCssVars(),
+  });
+  termFit = new FitAddon();
+  term.loadAddon(termFit);
+  term.open(termHost.value);
+  termFit.fit();
+  // 探针需要读 cols / buffer / theme；桌面应用没有外部页面，常驻暴露没有暴露面问题
+  (window as any).__rxTerm = term;
+  termObserver = new ResizeObserver(() => {
+    requestAnimationFrame(() => {
+      try {
+        termFit?.fit();
+      } catch {
+        /* 布局尚未完成时忽略 */
+      }
+    });
+  });
+  termObserver.observe(termHost.value);
+};
+
+const fitTerminal = () => {
+  requestAnimationFrame(() => {
+    try {
+      termFit?.fit();
+    } catch {
+      /* 忽略 */
+    }
+    term?.scrollToBottom();
+  });
+};
+
 // --- RX 行视图（与 receivedData 的终端缓冲并行）---
 // 行视图只负责"一行一条"的结构化展示：RX 按 \n 切行，TX（任务发出的命令）另起一行并打时间戳。
 // 它与下面的 receivedData 管道互不替代，Hex 显示仍然看 receivedData。
@@ -1958,6 +2027,9 @@ onMounted(async () => {
     updateProgress.total = data.total;
     updateProgress.progress = data.progress;
   });
+
+  await nextTick();
+  mountTerminal();
 });
 
 // 清理定时器防止内存泄漏
@@ -1973,6 +2045,11 @@ onUnmounted(() => {
   document.removeEventListener('paste', onDocumentPaste);
   stopProcessingLoop();
   stopTaskPolling();
+  termObserver?.disconnect();
+  termObserver = null;
+  term?.dispose();
+  term = null;
+  termFit = null;
 });
 
 
@@ -2930,25 +3007,9 @@ const scrollToBottom = () => scrollLogToEnd();
         <div v-if="showChart" class="chart-wrap">
           <v-chart class="chart" :option="chartOption" autoresize />
         </div>
-        <!-- 文本模式：行视图（RX 逐行、TX 绿色带时间戳）；Hex 模式回到字节 dump -->
-        <div v-else-if="!showHex"
-             ref="logWindowRef"
-             class="rx-log custom-scrollbar"
-             tabindex="0"
-             role="textbox"
-             aria-multiline="true"
-             :aria-label="RX_HINT"
-             @keydown="onRxKeydown"
-             @paste="onRxPaste"
-             @focus="rxInputFocused = true"
-             @blur="rxInputFocused = false">
-          <!-- 空态提示：等价于原来 textarea 的 placeholder，行视图是 div 用不了 ::placeholder -->
-          <div v-if="!transcript.length" class="rx-empty">{{ RX_HINT }}</div>
-          <div v-for="(line, i) in transcript" :key="line.id" class="rx-line" :class="{ 'is-tx': line.dir === 'tx' }"><span v-if="line.dir === 'tx'" class="rx-tag">{{ line.time }}</span><template v-if="rxCaretOn && i === rxOpenIdx"><template v-if="rxCaretAtEnd(line.text) && line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="'c' + si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span><span class="rx-caret"></span></template><template v-else><span>{{ line.text.slice(0, rxCaretIndex(line.text)) }}</span><span class="rx-caret"></span><span>{{ line.text.slice(rxCaretIndex(line.text)) }}</span></template></template><template v-else-if="line.segs && line.segs.length"><span v-for="(seg, si) in line.segs" :key="si" class="rx-seg" :class="[seg.fg >= 0 ? 'rx-fg-' + seg.fg : '', { 'is-bold': seg.bold, 'is-inv': seg.inverse }]">{{ seg.text }}</span></template><template v-else>{{ line.text }}</template></div>
-          <!-- 没有未完成行时（刚回车、设备不回显）也要有光标，否则用户看不到输入点 -->
-          <div v-if="rxCaretOn && rxOpenIdx === -1" class="rx-line rx-line--input"><span class="rx-caret"></span></div>
-        </div>
-        <textarea v-else
+        <!-- 文本模式：终端视图（xterm，全屏程序也能正确显示）；Hex 模式回到字节 dump -->
+        <div v-show="!showChart && !showHex" ref="termHost" class="rx-term custom-scrollbar"></div>
+        <textarea v-if="showHex"
                   ref="logWindowRef"
                   readonly
                   class="rx-text custom-scrollbar"
@@ -4288,6 +4349,19 @@ const scrollToBottom = () => scrollLogToEnd();
   cursor: text;
 }
 .rx-text::placeholder { color: var(--text-sub); opacity: 0.82; }
+
+/* 终端视图（xterm）：屏幕由 xterm 自己画，这里只负责给出一块能撑满、能滚动的容器 */
+.rx-term {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  padding: 8px 0 8px 10px;
+  background: color-mix(in srgb, var(--field) 62%, var(--card));
+}
+.rx-term .xterm { height: 100%; }
+.rx-term .xterm-viewport { background: transparent !important; }
+.rx-term .xterm-screen { padding-right: 4px; }
 
 /* 行视图：RX 逐行铺开，TX（任务发出的命令）用主色加粗并带发送时间；Hex 模式仍用上面的 .rx-text */
 .rx-log {
