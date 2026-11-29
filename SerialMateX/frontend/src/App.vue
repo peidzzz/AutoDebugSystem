@@ -1018,13 +1018,69 @@ const cssVar = (name: string): string => {
   return getComputedStyle(root).getPropertyValue(name).trim();
 };
 
-// 先只跟皮肤底色/前景色，ANSI 16 色在 Task 5 补齐
-const themeFromCssVars = (): ITheme => ({
-  background: cssVar('--bg-main') || '#ffffff',
-  foreground: cssVar('--text-main') || '#1f2328',
-  cursor: cssVar('--col-primary') || '#2f6b58',
-  cursorAccent: cssVar('--bg-main') || '#ffffff',
-});
+// 终端配色跟皮肤走：ANSI 16 色按底色亮度在两套手挑色板里选一套。
+// 设备输出的红/绿/黄必须在自己皮肤上读得清，所以不用 xterm 默认那套（浅色底上偏灰）。
+const TERM_PALETTE_LIGHT = {
+  black: '#2b2b2b', red: '#b3413a', green: '#2f6b58', yellow: '#8a6b12',
+  blue: '#2f5d9b', magenta: '#7a4a8c', cyan: '#1d6f73', white: '#6e6e6e',
+  brightBlack: '#8a8a8a', brightRed: '#d24b42', brightGreen: '#3e8a6e', brightYellow: '#a98318',
+  brightBlue: '#3e72b8', brightMagenta: '#965aa8', brightCyan: '#2a8a8f', brightWhite: '#3a3a3a',
+};
+const TERM_PALETTE_DARK = {
+  black: '#1a1f26', red: '#ff6b6b', green: '#5ee08a', yellow: '#ffd166',
+  blue: '#6ab0ff', magenta: '#ff79c6', cyan: '#22d3ee', white: '#d7dee8',
+  brightBlack: '#4a5563', brightRed: '#ff8f8f', brightGreen: '#86f0a8', brightYellow: '#ffe08a',
+  brightBlue: '#93c5fd', brightMagenta: '#f0a0ff', brightCyan: '#67e8f9', brightWhite: '#f5f8fc',
+};
+
+// 把 #RGB / #RRGGBB / rgb() 归一成 [r,g,b]，认不出就返回 null
+const parseColorRgb = (raw: string): [number, number, number] | null => {
+  const s = String(raw || '').trim().toLowerCase();
+  const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  const m = s.match(/^rgba?\(([^)]+)\)$/);
+  if (m) {
+    const parts = m[1].split(/[,\s/]+/).filter(Boolean).map((v) => parseFloat(v));
+    if (parts.length >= 3 && parts.slice(0, 3).every((v) => !Number.isNaN(v))) {
+      return [parts[0], parts[1], parts[2]];
+    }
+  }
+  return null;
+};
+
+// 相对亮度（sRGB→线性），只看底色够不够深
+const relativeLuminance = (raw: string): number => {
+  const rgb = parseColorRgb(raw);
+  if (!rgb) return 1;
+  const lin = rgb.map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+};
+
+const themeFromCssVars = (): ITheme => {
+  const bg = cssVar('--bg-main') || '#ffffff';
+  const palette = relativeLuminance(bg) < 0.5 ? TERM_PALETTE_DARK : TERM_PALETTE_LIGHT;
+  return {
+    background: bg,
+    foreground: cssVar('--text-main') || '#1f2328',
+    cursor: cssVar('--col-primary') || '#2f6b58',
+    cursorAccent: bg,
+    selectionBackground: cssVar('--accent-soft') || 'rgba(47,107,88,0.24)',
+    ...palette,
+  };
+};
+
+// 皮肤切换 / 底色变化后重算终端主题（样式变量已经写进 DOM，这里只读回来）
+const applyTermTheme = () => {
+  if (!term) return;
+  term.options.theme = themeFromCssVars();
+};
 
 const mountTerminal = () => {
   if (!termHost.value || term) return;
@@ -1579,6 +1635,8 @@ const applySkin = (id: SkinId) => {
   Object.assign(theme, skin.theme);
   try { localStorage.setItem(SKIN_STORAGE_KEY, id); } catch { /* 忽略存储失败 */ }
   syncUiBackground(skin.theme.bgMain);
+  // 终端的 ANSI 色彩板依赖皮肤底色，换肤后要立刻重算，否则黑底上还是浅色板
+  applyTermTheme();
   showSkinPanel.value = false;
 };
 
@@ -2220,7 +2278,20 @@ const formatData = (bytes: number[], isHex: boolean): string => {
 
 watch(showHex, () => {
   receivedData.value = formatData(rawDataBuffer.value, showHex.value);
+  // Hex textarea 与终端在同一个格子里切换，切回来要重新量尺寸
+  if (!showHex.value) nextTick(() => fitTerminalSoon());
 });
+
+// 面板伸缩 / 模式切换 / 窗口缩放后都要重新 fit：xterm 不会自己跟着 DOM 变宽
+const fitTerminalSoon = () => {
+  requestAnimationFrame(() => {
+    fitTerminal();
+    term?.scrollToBottom();
+  });
+};
+
+watch(showTxEditor, () => nextTick(() => fitTerminalSoon()));
+watch(mode, () => nextTick(() => fitTerminalSoon()));
 
 // 旧调用点（终端键入 / TX 发送后）沿用同一套滚到底逻辑
 const scrollToBottom = () => {
