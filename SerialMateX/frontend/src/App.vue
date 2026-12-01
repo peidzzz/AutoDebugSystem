@@ -2661,10 +2661,6 @@ const writeNote = (text: string, color = 32) => {
                   <span class="setting-label">异常暂停</span>
                   <button @click="toggleTaskFlag('abnormalPause')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.abnormalPause }" :title="taskConfig.abnormalPause ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.abnormalPause ? '开' : '关' }}</span></button>
                 </div>
-                <div class="setting-row">
-                  <span class="setting-label">命令测试</span>
-                  <button @click="toggleTaskFlag('cmdTest')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.cmdTest }" :title="taskConfig.cmdTest ? '关闭后每轮只上下电' : '开启后按 AUTO CMD 收发命令'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.cmdTest ? '开' : '关' }}</span></button>
-                </div>
               </div>
 
               <div class="panel-sep">
@@ -2897,6 +2893,13 @@ const writeNote = (text: string, color = 32) => {
           <span>点击「新增」添加命令</span>
           <span class="opacity-60">双击可编辑</span>
         </div>
+      </div>
+
+      <!-- 命令测试：决定这一轮要不要按 AUTO CMD 收发命令。
+           它管的就是下面这张列表，所以放在列表正下方、PING 上方 -->
+      <div class="ping-bar cmdtest-bar">
+        <span class="ping-label">命令测试</span>
+        <button @click="toggleTaskFlag('cmdTest')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.cmdTest }" :title="taskConfig.cmdTest ? '关闭后每轮只上下电' : '开启后按 AUTO CMD 收发命令'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.cmdTest ? '开' : '关' }}</span></button>
       </div>
 
       <!-- 命令测试关闭时给一句提示：列表还在，但每轮不会跑它 -->
