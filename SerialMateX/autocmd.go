@@ -42,6 +42,7 @@ const autoCmdTemplate = `# SerialMateX AUTO CMD 命令列表
 # TX AT+RST 00
 # TX 01 02 03 00 hex=1
 # RX ready 05
+# RX Width x2{AND}Speed 8GT/s 00   ← RX 行可用 {AND} 连接多段期望，都出现过即算命中（顺序不限）
 
 `
 
@@ -257,6 +258,67 @@ var cmdKeyTokens = []cmdKeyToken{
 	{"SPACE", " "},
 }
 
+// splitRxExpectations 把接收判定的多段期望按 {AND} 切开。
+// 分隔符大小写不敏感、允许花括号内带空白（{ AND }），每段两端空白裁掉、空段丢弃；
+// 没有分隔符时返回单元素切片，整段为空时返回 nil（调用方据此视为"不判定期望"）。
+func splitRxExpectations(text string) []string {
+	var parts []string
+	rest := text
+	for {
+		idx, width := findAndSeparator(rest)
+		if idx < 0 {
+			if p := strings.TrimSpace(rest); p != "" {
+				parts = append(parts, p)
+			}
+			return parts
+		}
+		if p := strings.TrimSpace(rest[:idx]); p != "" {
+			parts = append(parts, p)
+		}
+		rest = rest[idx+width:]
+	}
+}
+
+// hasAndSeparator 报告文本里是否出现 {AND} 分隔符（TX 命令的合法性校验用）。
+func hasAndSeparator(text string) bool {
+	idx, _ := findAndSeparator(text)
+	return idx >= 0
+}
+
+// findAndSeparator 找第一个 {AND}（大小写不敏感、花括号内允许空白），返回起始下标与宽度。
+func findAndSeparator(text string) (int, int) {
+	for i := 0; i < len(text); i++ {
+		if text[i] != '{' {
+			continue
+		}
+		j := i + 1
+		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+			j++
+		}
+		k := j
+		for k-j < 3 && k < len(text) {
+			c := text[k]
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			if c != "AND"[k-j] {
+				break
+			}
+			k++
+		}
+		if k-j != 3 {
+			continue
+		}
+		for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+			k++
+		}
+		if k < len(text) && text[k] == '}' {
+			return i, k + 1 - i
+		}
+	}
+	return -1, 0
+}
+
 // decodeCmdText 把命令文本里的 {ENTER} / {UP} / {0x1B} 之类标记换成实际字节。
 // 认不出的花括号内容原样保留，方便用户写普通文本。
 func decodeCmdText(text string) string {
@@ -384,6 +446,7 @@ func formatAutoCmds(cmds []AutoCmd) string {
 	b.WriteString("# 一行一条命令，格式：TX <命令文本> <数字> / RX <命令文本> <数字>（数字在行尾，0 ~ 99）\n")
 	b.WriteString("# 行尾可加 hex=1 / enter=0（只写在 TX 行，且只在非默认时写）\n")
 	b.WriteString("# 命令里可用功能键标记：{ENTER} {TAB} {ESC} {UP} {DOWN} {LEFT} {RIGHT} {HOME} {END} {PGUP} {PGDN} {DEL} {INS} {BACKSPACE} {SPACE} {0x1B}\n")
+	b.WriteString("# RX 行可用 {AND} 连接多段期望，都出现过即算命中（顺序不限），如 RX Width x2{AND}Speed 8GT/s 00\n")
 	for _, cmd := range cmds {
 		// 一条命令只能占一行：换行符会被压成空格，避免破坏文件结构
 		text := strings.ReplaceAll(strings.ReplaceAll(cmd.Text, "\r", " "), "\n", " ")
