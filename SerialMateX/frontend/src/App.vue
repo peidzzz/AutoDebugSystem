@@ -692,6 +692,18 @@ const cmdKeyButtons = [
   { label: 'Space', token: '{SPACE}', tip: '空格' }
 ];
 
+// RX 判定可以用 {AND} 把一条命令拆成多段期望，所以只在 RX 模式下提供这个芯片
+const dialogKeyButtons = computed(() =>
+  autoCmdDialog.type === 'RX'
+    ? [...cmdKeyButtons, { label: 'AND', token: '{AND}', tip: '多段期望分隔：都出现过即算命中（顺序不限）' }]
+    : cmdKeyButtons
+);
+
+// {AND} 只对接收判定有意义；TX 命令里出现多半是写错了位置，保存前就拦下来
+const dialogAndInvalid = computed(
+  () => autoCmdDialog.type === 'TX' && /\{\s*and\s*\}/i.test(autoCmdDialog.text)
+);
+
 const insertCmdKey = (token: string) => {
   const el = autoCmdInputRef.value;
   if (!el) {
@@ -746,6 +758,8 @@ const confirmAutoCmdDialog = async () => {
   }
   // HEX 开着但内容不是合法十六进制：拦下保存，否则任务跑到这一条会发不出去
   if (hexInvalid.value) return;
+  // TX 命令里不允许出现 {AND}：它只用于 RX 的多段期望
+  if (dialogAndInvalid.value) return;
   const text = autoCmdDialog.text.replace(/[\r\n]+/g, ' ').trim();
   const number = clampCmdNumber(Number(autoCmdDialog.numberText || '0'));
   // RX 是文本包含匹配，hex / enter 无意义，保存时强制回落默认值
@@ -3209,11 +3223,12 @@ const writeNote = (text: string, color = 32) => {
               <span class="mono">{{ hexPreview.bytes ? `${hexPreview.bytes}${hexPreview.autoCr ? ' 0D' : ''}` : '（空）' }}</span>
             </p>
             <p v-if="autoCmdDialog.numberError" class="err-line">{{ autoCmdDialog.numberError }}</p>
+            <p v-if="dialogAndInvalid" class="err-line">{AND} 只能用在接收判定（RX）命令里</p>
 
             <!-- 功能键插入条：点一下就把标记插到光标处，发送时由后端换成实际按键字节；HEX 模式下后端不解析标记，直接置灰 -->
             <div class="key-row">
               <span class="key-label">功能键</span>
-              <button v-for="k in cmdKeyButtons" :key="k.token" type="button"
+              <button v-for="k in dialogKeyButtons" :key="k.token" type="button"
                       @click="insertCmdKey(k.token)"
                       class="key-chip mono"
                       :disabled="hexChecked"
@@ -3222,11 +3237,12 @@ const writeNote = (text: string, color = 32) => {
 
             <p class="hint-line">点左侧标志可在 TX / RX 之间切换；「延时」是这条命令之后等待的秒数，只能两位（00 ~ 99）；Ctrl + Enter 保存；清空内容后保存会删除这一条。</p>
             <p class="hint-line">HEX 打开后按空格分隔的十六进制字节发送（如 <span class="mono">AA BB CC</span>，可带 0x），此时功能键不可用；回车开着时末尾会自动补 0D，关掉就不再补。功能键标记会原样保存在命令里（如 <span class="mono">AT+RST{ENTER}{UP}</span>），发送时替换成实际按键；末尾没有 {ENTER}/{LF} 时 TX 会自动补一个回车；{0x1B} 可发任意单字节。</p>
+            <p v-if="autoCmdDialog.type === 'RX'" class="hint-line">RX 可以写多段期望，用 <span class="mono">{AND}</span> 连接，<span class="mono">都出现过</span>即算命中、顺序不限（如 <span class="mono">Width x2{AND}Speed 8GT/s 00</span>）；末尾的数字是延时，写期望时别让最后一段以「空格 + 数字」结尾。</p>
           </div>
 
           <div class="modal-foot modal-foot--end">
             <button @click="cancelAutoCmdDialog" class="btn">取消</button>
-            <button @click="confirmAutoCmdDialog" :disabled="hexInvalid" class="btn btn-primary">保存</button>
+            <button @click="confirmAutoCmdDialog" :disabled="hexInvalid || dialogAndInvalid" class="btn btn-primary">保存</button>
           </div>
         </div>
       </div>
