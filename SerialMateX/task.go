@@ -131,6 +131,15 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 		}
 	}
 
+	// {AND} 只对接收判定有意义：TX 命令里出现多半是写错了位置，启动前就拦下来。
+	if cfg.CmdTest {
+		for i, cmd := range cmds {
+			if !strings.EqualFold(cmd.Type, "RX") && hasAndSeparator(cmd.Text) {
+				return fmt.Sprintf("命令 %d 里出现了 {AND}，它只能用在接收判定（RX）命令里", i+1)
+			}
+		}
+	}
+
 	// 打开电源口；失败时立刻返回，不留下半启动的任务。
 	if err := a.openPwrDevice(device); err != nil {
 		return "打开电源端口 " + device.Port + " 失败：" + err.Error()
@@ -386,6 +395,54 @@ func (t *taskEngine) waitForMatch(needle string, until time.Time) bool {
 			return false
 		}
 	}
+}
+
+// waitForMatchAll 等待多段期望全部出现过（顺序不限，命中即记）。
+// 每段一旦命中就永久算命中：终端只保留最近 vtMaxRunes 个字符，大段输出会把
+// 早出现的段落挤出窗口，若每次都重新过滤就会误报缺失。
+// 返回的 missing 只含"从未出现过"的段；任务被停止时返回 false, nil。
+func (t *taskEngine) waitForMatchAll(parts []string, until time.Time) (bool, []string) {
+	seen := make([]bool, len(parts))
+	for {
+		t.mu.Lock()
+		buf := t.vt.String()
+		t.mu.Unlock()
+		all := true
+		for i, part := range parts {
+			if seen[i] {
+				continue
+			}
+			if strings.Contains(buf, part) {
+				seen[i] = true
+				continue
+			}
+			all = false
+		}
+		if all {
+			return true, nil
+		}
+		if !time.Now().Before(until) {
+			missing := make([]string, 0, len(parts))
+			for i, part := range parts {
+				if !seen[i] {
+					missing = append(missing, part)
+				}
+			}
+			return false, missing
+		}
+		if !t.sleep(50 * time.Millisecond) {
+			return false, nil
+		}
+	}
+}
+
+// quoteMissingParts 把缺失段拼成 "A"、"B"，供 [CMD] 行使用。
+func quoteMissingParts(parts []string) string {
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		out = append(out, strconv.Quote(part))
+	}
+	return strings.Join(out, "、")
 }
 
 // feed 由读串口线程调用，喂入被测设备数据（同时用于 RX 匹配、日志、电流解析）。
@@ -883,9 +940,22 @@ func (a *App) runCommands(cmds []AutoCmd, deadline time.Time) (bool, string) {
 		if strings.EqualFold(cmd.Type, "RX") {
 			// 只认“开始等待之后”收到的数据：先清空缓冲，避免上一轮/上一条的旧数据立刻命中
 			t.clearRx()
-			if !t.waitForMatch(cmd.Text, deadline) {
+			// {AND} 把一条 RX 命令拆成多段期望：都在运行时间内出现过才算命中（顺序不限）。
+			parts := splitRxExpectations(cmd.Text)
+			matched := false
+			var missing []string
+			if len(parts) <= 1 {
+				matched = t.waitForMatch(cmd.Text, deadline)
+			} else {
+				matched, missing = t.waitForMatchAll(parts, deadline)
+			}
+			if !matched {
 				if t.stopped() {
 					return false, fmt.Sprintf("命令 %d 未执行完：任务已停止", i+1)
+				}
+				if len(missing) > 0 {
+					return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内缺少 %d 段：%s",
+						i+1, cmd.Type, cmd.Text, len(missing), quoteMissingParts(missing))
 				}
 				return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内没收到匹配数据", i+1, cmd.Type, cmd.Text)
 			}
