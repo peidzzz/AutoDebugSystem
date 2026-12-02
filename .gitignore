@@ -18,6 +18,7 @@ SerialMateX/node_modules/
 SerialMateX/frontend/node_modules/
 SerialMateX/frontend/dist/
 SerialMateX/build/bin/
+SerialMateX/build/tmp/
 SerialMateX/.idea/
 *.exe
 

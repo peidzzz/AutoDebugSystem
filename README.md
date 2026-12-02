@@ -128,7 +128,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX.exe` | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.0.2.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -139,7 +139,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Go | ≥ 1.23（当前用 1.27 实测） | 编译后端 | <https://go.dev/dl/> |
 | Node.js | ≥ 18（当前用 24 实测） | 编译前端 | <https://nodejs.org/zh-cn/download> |
-| Wails v2 CLI | v2.11.0 | 打包桌面程序 | `go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0` |
+| Wails v2 CLI（可选） | v2.11.0 | 手动打包 / `wails generate module`；`build.ps1` 走 `go build`，不需要它 | `go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0` |
 | WebView2 运行时 | 同上 | 本地调试也要 | <https://developer.microsoft.com/microsoft-edge/webview2/> |
 | Inno Setup（可选） | 6.x | 生成安装包 | <https://jrsoftware.org/isdl.php> |
 | `arm-none-eabi-gcc` + `make`（可选） | 任意较新版本 | 只编译下位机固件时用 | <https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads> |
@@ -175,14 +175,18 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 
 ### 5.2 上位机
 
-需要 Go ≥ 1.23、Node ≥ 18、Wails v2.11：
+需要 Go ≥ 1.23、Node ≥ 18（不再强制要求 Wails CLI）：
 
-```bash
-go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
-cd SerialMateX
-wails build            # Windows 产出 build/bin/SerialMateX.exe
+```powershell
+# 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
+powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
+# 产出 SerialMateX\build\bin\SerialMateX-v0.0.2.exe
 ```
 
+* 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
+* 图标 / 清单 / 版本资源由仓库里已提交的 `SerialMateX-res.syso` 提供；Go 1.27 下 `wails build` 会报 `internal error: package "bytes" without types was imported`，所以脚本直接用 `go build`；
+* 有可用的 Wails CLI 时也可以 `cd SerialMateX && wails build`，但产出是 `build/bin/SerialMateX.exe`，文件名不带版本号；
+* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；
 * 首次构建会自动 `npm install` 与 `vue-tsc` 类型检查；改了 Go 侧导出方法后先 `wails generate module` 重新生成 `frontend/wailsjs/**` 绑定；
 * Linux 需要额外的 `libgtk-3` / `webkit2gtk` 依赖（见 [`SerialMateX/README.md`](SerialMateX/README.md)）。
 
