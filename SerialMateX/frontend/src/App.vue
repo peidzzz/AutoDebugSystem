@@ -2895,15 +2895,16 @@ const writeNote = (text: string, color = 32) => {
         </div>
       </div>
 
+      <!-- 命令测试关闭时先给一句提示：列表还在，但每轮不会跑它。
+           提示放在「命令测试」开关上方，读起来是「先看状态、再看开关」 -->
+      <div v-if="!taskConfig.cmdTest" class="cmd-off-note">命令测试已关闭，本轮只上下电</div>
+
       <!-- 命令测试：决定这一轮要不要按 AUTO CMD 收发命令。
-           它管的就是下面这张列表，所以放在列表正下方、PING 上方 -->
+           它管的就是上面这张列表，所以放在列表正下方、PING 上方 -->
       <div class="ping-bar cmdtest-bar">
         <span class="ping-label">命令测试</span>
         <button @click="toggleTaskFlag('cmdTest')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.cmdTest }" :title="taskConfig.cmdTest ? '关闭后每轮只上下电' : '开启后按 AUTO CMD 收发命令'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.cmdTest ? '开' : '关' }}</span></button>
       </div>
-
-      <!-- 命令测试关闭时给一句提示：列表还在，但每轮不会跑它 -->
-      <div v-if="!taskConfig.cmdTest" class="cmd-off-note">命令测试已关闭，本轮只上下电</div>
 
       <!-- PING：每轮命令跑完后探测一次目标地址，丢包 ≤50% 算通过。
            放在命令列表下方、启动按钮上方：它和「跑完一轮」这件事强相关 -->
@@ -3650,15 +3651,13 @@ const writeNote = (text: string, color = 32) => {
 .field:disabled,
 .field.is-disabled { opacity: 0.55; cursor: not-allowed; }
 .field::placeholder { color: var(--text-sub); opacity: 0.78; }
-/* 命令测试关闭时的一行提示：贴着命令列表底边，不占额外高度感 */
+/* 命令测试关闭时的一行提示：紧贴命令列表底边、位于「命令测试」开关上方 */
 .cmd-off-note {
   flex: none;
-  padding: 6px 12px;
-  border-top: 1px solid var(--line);
+  padding: 7px 12px 0;
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--text-sub);
-  background: color-mix(in srgb, var(--field) 60%, var(--card));
 }
 /* PING：贴在 AUTO CMD 命令列表下方、启动按钮上方（同一栏，26px 一行）。
    running 时主色描边，fail 时错误色，失败瞬间闪四下（2 秒）。 */
@@ -3677,6 +3676,10 @@ const writeNote = (text: string, color = 32) => {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: color-mix(in srgb, var(--text-sub) 92%, transparent);
+}
+/* 只有开关的行（命令测试）：文案靠左、开关靠右，和设置行同一套节奏 */
+.ping-bar.cmdtest-bar {
+  justify-content: space-between;
 }
 .field--ip {
   flex: 1 1 auto;
