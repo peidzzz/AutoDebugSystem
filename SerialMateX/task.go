@@ -132,11 +132,10 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	}
 
 	// {AND} 只对接收判定有意义：TX 命令里出现多半是写错了位置，启动前就拦下来。
-	if cfg.CmdTest {
-		for i, cmd := range cmds {
-			if !strings.EqualFold(cmd.Type, "RX") && hasAndSeparator(cmd.Text) {
-				return fmt.Sprintf("命令 %d 里出现了 {AND}，它只能用在接收判定（RX）命令里", i+1)
-			}
+	// 关闭命令测试时也拦：配置本身是错的，早点暴露比开跑后才发现好。
+	for i, cmd := range cmds {
+		if !strings.EqualFold(cmd.Type, "RX") && hasAndSeparator(cmd.Text) {
+			return fmt.Sprintf("命令 %d 里出现了 {AND}，它只能用在接收判定（RX）命令里", i+1)
 		}
 	}
 
@@ -944,16 +943,20 @@ func (a *App) runCommands(cmds []AutoCmd, deadline time.Time) (bool, string) {
 			parts := splitRxExpectations(cmd.Text)
 			matched := false
 			var missing []string
-			if len(parts) <= 1 {
+			switch {
+			case len(parts) == 0:
+				// 只有分隔符：不判定期望，立刻命中（等同 needle 为空）
+				matched = true
+			case len(parts) == 1 && !hasAndSeparator(cmd.Text):
 				matched = t.waitForMatch(cmd.Text, deadline)
-			} else {
+			default:
 				matched, missing = t.waitForMatchAll(parts, deadline)
 			}
 			if !matched {
 				if t.stopped() {
 					return false, fmt.Sprintf("命令 %d 未执行完：任务已停止", i+1)
 				}
-				if len(missing) > 0 {
+				if missing != nil {
 					return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内缺少 %d 段：%s",
 						i+1, cmd.Type, cmd.Text, len(missing), quoteMissingParts(missing))
 				}
