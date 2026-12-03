@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SerialMateX — 串口调试与自动测试，一个窗口</title>
+<meta name="description" content="SerialMateX 是面向 STM32 等调试板的上位机：串口终端、AUTO CMD 自动命令、J-Link 供电与功耗、PING 与 RX 曲线，都在同一页里。">
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --surface: rgba(255, 255, 255, .74);
+    --surface-solid: #fff;
+    --ink: #1a1a1a;
+    --ink-soft: #3a3d42;
+    --muted: #5f646c;
+    --line: rgba(0, 0, 0, .09);
+    --accent: #0067c0;
+    --accent-hover: #0078d4;
+    --accent-ink: #0a4f91;
+    --tint: #eaf2fb;
+    --radius: 8px;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .05), 0 2px 6px rgba(0, 0, 0, .04);
+    --shadow-md: 0 2px 4px rgba(0, 0, 0, .05), 0 12px 28px rgba(16, 36, 64, .10);
+    --ease: cubic-bezier(.2, .7, .2, 1);
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 620px at 82% -8%, #e4effb 0%, rgba(228, 239, 251, 0) 62%),
+      radial-gradient(900px 520px at -10% 12%, #eef3f9 0%, rgba(238, 243, 249, 0) 58%),
+      var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .wrap { width: min(1120px, calc(100% - 64px)); margin: 0 auto; }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    backdrop-filter: saturate(160%) blur(14px);
+    -webkit-backdrop-filter: saturate(160%) blur(14px);
+    background: rgba(247, 248, 250, .78);
+    border-bottom: 1px solid rgba(0, 0, 0, .06);
+  }
+  .topbar .wrap { display: flex; align-items: center; gap: 20px; height: 56px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: .2px; color: var(--ink); }
+  .brand:hover { text-decoration: none; }
+  .brand .mark {
+    width: 22px; height: 22px; border-radius: 6px;
+    background: linear-gradient(145deg, #2b8ce0, #0060b8);
+    display: grid; place-items: center;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45);
+  }
+  .brand .mark svg { width: 13px; height: 13px; }
+  .topnav { margin-left: auto; display: flex; align-items: center; gap: 26px; font-size: 14px; }
+  .topnav a { color: var(--ink-soft); }
+  .topnav a:hover { color: var(--accent); }
+
+  /* ---------- hero ---------- */
+  .hero { padding: 84px 0 72px; }
+  .hero .wrap {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    gap: 56px; align-items: center;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--accent-ink); font-weight: 600;
+  }
+  .eyebrow::before { content: ""; width: 22px; height: 2px; background: currentColor; border-radius: 2px; }
+  .hero h1 {
+    margin: 18px 0 16px;
+    font-size: clamp(34px, 4.4vw, 54px);
+    line-height: 1.08; letter-spacing: -.015em; font-weight: 650;
+    font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+  .hero p.lead { margin: 0 0 28px; font-size: 17px; color: var(--muted); max-width: 46ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 40px; padding: 0 20px; border-radius: 6px;
+    font-size: 14.5px; font-weight: 600;
+    border: 1px solid transparent; cursor: pointer;
+    transition: transform .15s var(--ease), background-color .15s var(--ease), box-shadow .15s var(--ease);
+  }
+  .btn:hover { text-decoration: none; }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary { background: var(--accent); color: #fff; box-shadow: var(--shadow-sm); }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-ghost { background: rgba(255, 255, 255, .7); color: var(--ink); border-color: var(--line); box-shadow: var(--shadow-sm); }
+  .btn-ghost:hover { background: #fff; }
+  .hero-meta { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--muted); }
+  .hero-meta span { display: inline-flex; align-items: center; gap: 7px; }
+  .hero-meta i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); display: inline-block; }
+
+  /* ---------- window frame ---------- */
+  .window {
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-solid);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
+  }
+  .window .chrome {
+    display: flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 12px;
+    background: linear-gradient(#fbfbfb, #f3f4f5);
+    border-bottom: 1px solid rgba(0, 0, 0, .07);
+  }
+  .chrome .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .chrome .dot:nth-child(1) { background: #e6e6e6; }
+  .chrome .dot:nth-child(2) { background: #e6e6e6; }
+  .chrome .dot:nth-child(3) { background: #e6e6e6; }
+  .chrome .title { margin-left: 8px; font-size: 11.5px; color: #7a7f86; letter-spacing: .02em; }
+  .window img { display: block; width: 100%; height: auto; }
+
+  /* ---------- sections ---------- */
+  section { padding: 96px 0; }
+  section + section { border-top: 1px solid rgba(0, 0, 0, .05); }
+  .section-head { max-width: 640px; margin-bottom: 48px; }
+  h2 {
+    margin: 10px 0 12px;
+    font-size: clamp(26px, 2.9vw, 34px); line-height: 1.2; letter-spacing: -.01em; font-weight: 650;
+    font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+  .section-head p { margin: 0; color: var(--muted); font-size: 16px; }
+
+  /* ---------- feature grid ---------- */
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .card {
+    position: relative;
+    padding: 26px 26px 24px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: var(--shadow-sm);
+    transition: transform .18s var(--ease), box-shadow .18s var(--ease), border-color .18s var(--ease);
+  }
+  .card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); border-color: rgba(0, 103, 192, .22); }
+  .card .ico {
+    width: 32px; height: 32px; border-radius: 7px;
+    display: grid; place-items: center; margin-bottom: 16px;
+    background: var(--tint); color: var(--accent);
+  }
+  .card .ico svg { width: 17px; height: 17px; }
+  .card h3 { margin: 0 0 8px; font-size: 16.5px; font-weight: 600; }
+  .card p { margin: 0; font-size: 14.5px; color: var(--muted); }
+  .card code {
+    font-family: "Cascadia Mono", Consolas, monospace; font-size: .92em;
+    background: rgba(0, 0, 0, .05); border-radius: 4px; padding: 1px 5px;
+  }
+
+  /* ---------- steps ---------- */
+  .steps { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); gap: 56px; align-items: start; }
+  ol.step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+  .step {
+    display: grid; grid-template-columns: 34px 1fr; gap: 16px;
+    padding: 20px 22px;
+    background: var(--surface-solid);
+    border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+    transition: transform .18s var(--ease), box-shadow .18s var(--ease);
+  }
+  .step:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+  .step .num {
+    width: 34px; height: 34px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 14px; font-weight: 650; color: var(--accent);
+    background: var(--tint);
+    border: 1px solid rgba(0, 103, 192, .18);
+  }
+  .step h3 { margin: 2px 0 5px; font-size: 15.5px; font-weight: 600; }
+  .step p { margin: 0; font-size: 14px; color: var(--muted); }
+  .steps .window { margin-top: 4px; }
+  .shot-caption { margin: 12px 2px 0; font-size: 12.5px; color: var(--muted); }
+  .shot-caption b { color: var(--ink-soft); font-weight: 600; }
+
+  /* ---------- whats new ---------- */
+  .release { display: grid; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr); gap: 56px; align-items: start; }
+  .version {
+    display: inline-flex; align-items: baseline; gap: 10px;
+    margin: 0 0 14px; font-weight: 650;
+  }
+  .version b { font-size: 30px; letter-spacing: -.01em; }
+  .version span { font-size: 13px; color: var(--muted); font-weight: 500; }
+  .release-note { margin: 0 0 18px; color: var(--muted); font-size: 15px; }
+  .changelog { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .changelog li {
+    display: grid; grid-template-columns: 78px 1fr; gap: 16px;
+    padding: 16px 20px;
+    background: var(--surface-solid);
+    border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+    font-size: 14.5px; color: var(--ink-soft);
+    transition: transform .18s var(--ease), box-shadow .18s var(--ease);
+  }
+  .changelog li:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+  .changelog li strong { color: var(--accent-ink); font-weight: 600; font-size: 13px; padding-top: 2px; }
+  .changelog li em { font-style: normal; color: var(--muted); }
+
+  /* ---------- footer ---------- */
+  footer {
+    padding: 40px 0 56px;
+    color: var(--muted); font-size: 13.5px;
+  }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; }
+  footer .sep { flex: 1; }
+  footer a { color: var(--ink-soft); }
+
+  /* ---------- entrance ---------- */
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  .fade { opacity: 0; animation: rise .7s var(--ease) forwards; }
+  .d1 { animation-delay: .05s; } .d2 { animation-delay: .16s; } .d3 { animation-delay: .28s; } .d4 { animation-delay: .40s; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fade { animation: none; opacity: 1; }
+    html { scroll-behavior: auto; }
+  }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 980px) {
+    .hero { padding: 56px 0 64px; }
+    .hero .wrap, .steps, .release { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+    .hero p.lead { max-width: none; }
+    section { padding: 72px 0; }
+  }
+  @media (max-width: 760px) {
+    .wrap { width: min(1120px, calc(100% - 40px)); }
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    .topnav { gap: 16px; font-size: 13px; }
+    .topnav a.hide-sm { display: none; }
+    .changelog li { grid-template-columns: 1fr; gap: 4px; }
+    .hero h1 { font-size: 34px; }
+    .window .chrome { height: 28px; }
+    .brand .name { font-size: 14px; }
+  }
+  @media (max-width: 480px) {
+    .wrap { width: calc(100% - 32px); }
+    .topbar .wrap { height: 52px; }
+    .actions .btn { flex: 1 1 auto; justify-content: center; }
+    .hero-meta { gap: 6px 14px; }
+    section { padding: 56px 0; }
+    .card, .step, .changelog li { padding: 18px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="19" cy="7" r="2"/></svg>
+      </span>
+      <span class="name">SerialMateX</span>
+    </a>
+    <nav class="topnav" aria-label="页面导航">
+      <a href="#features" class="hide-sm">能做什么</a>
+      <a href="#start" class="hide-sm">上手</a>
+      <a href="#whats-new">更新</a>
+      <a href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- hero -->
+  <section class="hero">
+    <div class="wrap">
+      <div class="intro">
+        <p class="eyebrow fade d1">Windows 桌面工具 · v0.0.2</p>
+        <h1 class="fade d2">把串口调试，<br>收进一个窗口。</h1>
+        <p class="lead fade d3">SerialMateX 是给 STM32 这类调试板准备的上位机：串口终端、AUTO CMD 自动命令、J&#8209;Link 供电与功耗、PING 与 RX 曲线，都在同一页里。不用开三个工具对日志。</p>
+        <div class="actions fade d3">
+          <a class="btn btn-primary" href="#whats-new">看 v0.0.2 更新</a>
+          <a class="btn btn-ghost" href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">打开 GitHub 仓库 ↗</a>
+        </div>
+        <div class="hero-meta fade d4">
+          <span><i></i>单文件 exe，免安装</span>
+          <span><i></i>Windows 10 / 11</span>
+          <span><i></i>基于 serial-mate 二次开发</span>
+        </div>
+      </div>
+
+      <div class="window fade d2">
+        <div class="chrome">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="title">SerialMateX — SERIAL MONITOR · TASK</span>
+        </div>
+        <img src="assets/shot-serial.png" width="1440" height="950" alt="SerialMateX 主界面：左栏任务设置与 TASK STATUS，右侧 RX MONITOR 终端、AUTO CMD 命令列表与 PING 状态">
+      </div>
+    </div>
+  </section>
+
+  <!-- features -->
+  <section id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">一条链路，四个面板</p>
+        <h2>收到的每一行、发的每一条，都看得见</h2>
+        <p>接收区是真正的终端，命令测试跑在任务里，供电与电流由 J&#8209;Link 控制；所有状态回到同一块界面。</p>
+      </div>
+
+      <div class="grid">
+        <article class="card">
+          <span class="ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m6.5 9 2.5 2.5L6.5 14M11.5 15h6"/></svg>
+          </span>
+          <h3>终端级的接收区</h3>
+          <p>接收日志交给 xterm.js，回滚 5000 行。minicom、top 这类全屏 TUI 不再糊成一片，<code>grep --color</code> 的颜色和光标位置也都保留。</p>
+        </article>
+
+        <article class="card">
+          <span class="ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/><path d="M8 10.5h5"/></svg>
+          </span>
+          <h3>日志里直接搜</h3>
+          <p>「N Bytes」右边的放大镜：输入即跳到第一处命中，全部命中高亮；<b>Enter</b> / <b>Shift+Enter</b> 前后翻，<b>Esc</b> 收起。切到 Hex 显示时按钮自动置灰。</p>
+        </article>
+
+        <article class="card">
+          <span class="ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V5"/><path d="M5 19h14"/><path d="m8 15 3.5-4 3 2.5L19 8"/></svg>
+          </span>
+          <h3>只确认你在意的那几段</h3>
+          <p>一条命令回一大段也没关系：RX 期望用 <code>{AND}</code> 写多段，像 <code>Width x2{AND}Speed 8GT/s</code>；顺序不限，运行时间内都出现过就算通过，缺哪段日志里直接点名。</p>
+        </article>
+
+        <article class="card">
+          <span class="ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v5M12 16v5M4.9 7.5l4.3 2.5M14.8 14l4.3 2.5M4.9 16.5l4.3-2.5M14.8 10l4.3-2.5"/><circle cx="12" cy="12" r="2.6"/></svg>
+          </span>
+          <h3>供电、功耗、PING 一起看</h3>
+          <p>J&#8209;Link 负责上电、掉电与电流采样，RX/Plot 切到曲线读波形；PING 与命令测试串进同一轮任务，结束时给出成功/失败与耗时汇总。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- steps -->
+  <section id="start">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">上手</p>
+        <h2>三步，从插板子到跑完一轮</h2>
+        <p>不需要安装向导，也不用先学脚本语法；任务参数都在左栏，改完直接启动。</p>
+      </div>
+
+      <div class="steps">
+        <ol class="step-list">
+          <li class="step">
+            <span class="num">1</span>
+            <div>
+              <h3>双击 SerialMateX-v0.0.2.exe</h3>
+              <p>单文件、免安装。如果窗口没有弹出来，通常是安全软件拦住了 WebView2 控制器，把这个目录加进信任即可。</p>
+            </div>
+          </li>
+          <li class="step">
+            <span class="num">2</span>
+            <div>
+              <h3>选串口，连上调试板</h3>
+              <p>波特率等参数在连接前设置；连上后接收区开始滚日志，标记开关与清空按钮都在 RX 标题栏。</p>
+            </div>
+          </li>
+          <li class="step">
+            <span class="num">3</span>
+            <div>
+              <h3>配好任务，点「启动」</h3>
+              <p>在 TASK SETTINGS 里设上电等待、运行时与间隔，在 AUTO CMD 里逐条写指令和 RX 期望；跑完自动给结论。</p>
+            </div>
+          </li>
+        </ol>
+
+        <div>
+          <div class="window">
+            <div class="chrome">
+              <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+              <span class="title">任务运行中 — TASK STATUS · AUTO CMD</span>
+            </div>
+            <img src="assets/shot-task.png" width="1440" height="950" alt="任务运行中的界面：TASK STATUS 显示 RUN 与已运行次数，AUTO CMD 列出 AT+RST、ready、AT+BAUD=115200 三条命令，底部为停止按钮">
+          </div>
+          <p class="shot-caption"><b>运行中的样子：</b>左栏 TASK STATUS 给出已运行 / 正常次数、下一轮倒计时与当前电流，右栏逐条走 AUTO CMD；命令测试开关在命令列表下方，与 PING 开关右对齐。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- release -->
+  <section id="whats-new">
+    <div class="wrap">
+      <div class="release">
+        <div>
+          <p class="eyebrow">更新日志</p>
+          <p class="version"><b>v0.0.2</b><span>当前版本</span></p>
+          <p class="release-note">这一版把「看日志」和「确认回复」这两件最常做的事补完了：接收区换成终端，日志能搜，多段期望落地，命令测试开关也有了明确的位置。</p>
+          <a class="btn btn-ghost" href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">在 GitHub 看完整记录 ↗</a>
+        </div>
+
+        <ul class="changelog">
+          <li><strong>终端视图</strong><span>接收区从行视图换成 xterm.js：全屏程序不再糊成一片，ANSI 颜色与光标位置都对得上。</span></li>
+          <li><strong>日志搜索</strong><span>放大镜放在 byte 数右边，输入即定位、全部命中高亮；Enter / Shift+Enter 前后翻，Esc 收起；Hex 下自动置灰。</span></li>
+          <li><strong>{AND} 多段期望</strong><span>一条命令回一大段时，只写想确认的几段；顺序不限，运行时间内都出现过即通过，缺段会在日志里点名。</span></li>
+          <li><strong>命令测试开关</strong><span>挪到右栏命令列表下方，与 PING 开关右对齐；关掉时开关上方提示「命令测试已关闭，本轮只上下电」，一眼看清本轮只做上下电。</span></li>
+          <li><strong>构建脚本</strong><span>新增 <em>build.ps1</em>：从 main.go 读版本号，产出带版本号的 exe；同时修掉「编出的 exe 只弹 build tags 提示」的问题。</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>SerialMateX · v0.0.2</span>
+    <span>基于 <a href="https://github.com/TheWinds071/serial-mate" target="_blank" rel="noopener">TheWinds071/serial-mate</a> 二次开发</span>
+    <span class="sep"></span>
+    <a href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">仓库</a>
+    <a href="https://github.com/peidzzz/AutoDebugSystem/issues" target="_blank" rel="noopener">问题反馈</a>
+  </div>
+</footer>
+
+</body>
+</html>
