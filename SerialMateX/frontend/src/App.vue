@@ -35,6 +35,7 @@ import '@xterm/xterm/css/xterm.css';
 import { Terminal } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
 
 // 设置最大缓存大小，例如 500KB 或 1MB
 // 这里的 buffer 是字节数，receivedData 是字符数
@@ -1001,6 +1002,7 @@ const txCount = ref(0);
 const termHost = ref<HTMLDivElement | null>(null);
 let term: Terminal | null = null;
 let termFit: FitAddon | null = null;
+let termSearch: SearchAddon | null = null;
 let termObserver: ResizeObserver | null = null;
 
 const cssVar = (name: string): string => {
@@ -1085,10 +1087,18 @@ const mountTerminal = () => {
     convertEol: true,
     allowTransparency: false,
     rightClickSelectsWord: false,
+    // 搜索高亮（addon-search 的 decorations）走 xterm 的 proposed API，必须显式打开
+    allowProposedApi: true,
     theme: themeFromCssVars(),
   });
   termFit = new FitAddon();
   term.loadAddon(termFit);
+  // 日志搜索：高亮全部命中、当前命中另有橙色底，命中位置滚动到可见
+  termSearch = new SearchAddon();
+  term.loadAddon(termSearch);
+  termSearch.onDidChangeResults(({ resultIndex, resultCount }) => {
+    rxSearchHit.value = resultCount > 0 && resultIndex >= 0 ? { index: resultIndex + 1, total: resultCount } : null;
+  });
   term.open(termHost.value);
   termFit.fit();
   term.onData((data) => {
@@ -1128,6 +1138,7 @@ const mountTerminal = () => {
   });
   // 探针需要读 cols / buffer / theme；桌面应用没有外部页面，常驻暴露没有暴露面问题
   (window as any).__rxTerm = term;
+  (window as any).__rxTermSearch = termSearch;
   termObserver = new ResizeObserver(() => {
     requestAnimationFrame(() => {
       try {
@@ -2249,6 +2260,9 @@ const clearReceive = () => {
   // 否则清空后往上滚还能看到旧行，而计数已经是 0。
   term?.reset();
   term?.clear();
+  // 搜索高亮与命中计数跟着清空，否则清屏后还挂着旧的 3/7
+  termSearch?.clearDecorations();
+  rxSearchHit.value = null;
   // Hex 视图的行缓冲也要复位：清空后按退格不能去擦一份不存在的行
   rxLineBuffer.value = '';
   rxCursor.value = 0;
@@ -2293,6 +2307,69 @@ const fitTerminalSoon = () => {
 
 watch(showTxEditor, () => nextTick(() => fitTerminalSoon()));
 watch(mode, () => nextTick(() => fitTerminalSoon()));
+
+// --- 接收日志搜索 ---
+// 位置在「N Bytes」右边：点放大镜展开输入框，输入即跳到第一处命中，
+// Enter / ↓ 下一个，Shift+Enter / ↑ 上一个，Esc 收起并清除高亮。
+const rxSearchOpen = ref(false);
+const rxSearchQuery = ref('');
+const rxSearchHit = ref<{ index: number; total: number } | null>(null);
+const rxSearchInput = ref<HTMLInputElement | null>(null);
+
+// 高亮用半透明黄 / 橙：深浅两套皮肤上都看得清，不必随皮肤重算
+const SEARCH_DECORATIONS = {
+  matchBackground: 'rgba(255, 196, 0, 0.32)',
+  activeMatchBackground: 'rgba(255, 145, 0, 0.72)',
+  matchOverviewRuler: 'rgba(255, 196, 0, 0.55)',
+  activeMatchColorOverviewRuler: 'rgba(255, 145, 0, 0.9)',
+};
+
+const rxSearchStep = (forward: boolean) => {
+  const q = rxSearchQuery.value;
+  if (!termSearch || !q) return;
+  const opts = { decorations: SEARCH_DECORATIONS };
+  if (forward) termSearch.findNext(q, opts);
+  else termSearch.findPrevious(q, opts);
+};
+
+const clearRxSearch = () => {
+  termSearch?.clearDecorations();
+  // addon 的 clearDecorations() 只管高亮，当前命中的选区要自己清
+  term?.clearSelection();
+  rxSearchHit.value = null;
+};
+
+const toggleRxSearch = () => {
+  // Hex 视图没有终端行，搜索只对终端文本生效
+  if (showHex.value) return;
+  rxSearchOpen.value = !rxSearchOpen.value;
+  if (rxSearchOpen.value) {
+    nextTick(() => rxSearchInput.value?.focus());
+    if (rxSearchQuery.value) rxSearchStep(true);
+  } else {
+    clearRxSearch();
+  }
+};
+
+const closeRxSearch = () => {
+  rxSearchOpen.value = false;
+  clearRxSearch();
+  term?.focus();
+};
+
+const onRxSearchEnter = (e: KeyboardEvent) => {
+  e.preventDefault();
+  rxSearchStep(!e.shiftKey);
+};
+
+// 输入即定位：空输入只清高亮，不打扰用户的滚动位置
+watch(rxSearchQuery, (q) => {
+  if (!q) {
+    clearRxSearch();
+    return;
+  }
+  rxSearchStep(true);
+});
 
 // 旧调用点（终端键入 / TX 发送后）沿用同一套滚到底逻辑。
 // 自动滚屏关掉时必须真的不滚：设备一直在输出时（top / grep），
@@ -2747,7 +2824,33 @@ const writeNote = (text: string, color = 32) => {
           <div class="bar-group">
             <span class="eyebrow">RX monitor</span>
             <span class="count-pill mono">{{ rxCount }} Bytes</span>
-            <span v-if="isConnected" class="bar-hint">点击接收区即可直接键入发送</span>
+            <div class="rx-search" :class="{ 'is-open': rxSearchOpen }">
+              <button
+                class="icon-btn rx-search-btn"
+                :class="{ 'is-on': rxSearchOpen }"
+                :disabled="showHex"
+                :title="showHex ? 'Hex 显示下不可搜索，切回 Text 再试' : '搜索接收日志（Enter 下一个 / Shift+Enter 上一个）'"
+                @click="toggleRxSearch"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.6-3.6"></path></svg>
+              </button>
+              <template v-if="rxSearchOpen">
+                <input
+                  ref="rxSearchInput"
+                  v-model="rxSearchQuery"
+                  class="rx-search-input mono"
+                  type="text"
+                  spellcheck="false"
+                  placeholder="搜索接收内容"
+                  @keydown.enter="onRxSearchEnter"
+                  @keydown.esc.prevent="closeRxSearch"
+                />
+                <span class="rx-search-count mono" :title="rxSearchHit ? `第 ${rxSearchHit.index} / ${rxSearchHit.total} 处` : '没有命中'">{{ rxSearchHit ? `${rxSearchHit.index}/${rxSearchHit.total}` : (rxSearchQuery ? '0/0' : '') }}</span>
+                <button class="rx-search-step" title="上一个（Shift+Enter）" @click="rxSearchStep(false)">↑</button>
+                <button class="rx-search-step" title="下一个（Enter）" @click="rxSearchStep(true)">↓</button>
+              </template>
+            </div>
+            <span v-if="isConnected && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
           </div>
           <div class="bar-group">
             <div class="seg seg--xs">
@@ -4106,6 +4209,40 @@ const writeNote = (text: string, color = 32) => {
   background: var(--hover);
   border: 1px solid var(--line);
 }
+/* 接收日志搜索：放大镜在「N Bytes」右边，展开后就地输入，命中计数与上一个/下一个跟在输入框后 */
+.rx-search { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.rx-search-btn { width: 24px; height: 24px; }
+.rx-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.rx-search-input {
+  width: 148px;
+  height: 24px;
+  padding: 0 7px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-main);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  outline: none;
+}
+.rx-search-input::placeholder { color: var(--text-sub); opacity: 0.75; }
+.rx-search-input:focus { border-color: var(--line-2); }
+.rx-search-count { flex: none; min-width: 30px; text-align: center; font-size: 9.5px; color: var(--text-sub); }
+.rx-search-step {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 11px;
+  line-height: 1;
+}
+.rx-search-step:hover { color: var(--text-main); background: var(--hover); }
+.rx-search-step:active { transform: translateY(1px); }
 .bar-hint {
   font-size: 10px;
   color: var(--text-sub);
