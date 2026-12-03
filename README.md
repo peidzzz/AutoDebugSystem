@@ -184,7 +184,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
-* 图标 / 清单 / 版本资源由仓库里已提交的 `SerialMateX-res.syso` 提供；Go 1.27 下 `wails build` 会报 `internal error: package "bytes" without types was imported`，所以脚本直接用 `go build`；
+* 图标 / 清单 / 版本资源由仓库里已提交的 `SerialMateX-res.syso` 提供；Go 1.27 下 `wails build` 会报 `internal error: package "bytes" without types was imported`，所以脚本直接调 `go build -tags desktop,production -ldflags "-w -s -H windowsgui"`（照抄 `wails build` 的生产构建参数）。**别省掉这些参数**：不带标签编出来的 exe 只会弹一句「Wails applications will not build without the correct build tags」；
 * 有可用的 Wails CLI 时也可以 `cd SerialMateX && wails build`，但产出是 `build/bin/SerialMateX.exe`，文件名不带版本号；
 * 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；
 * 首次构建会自动 `npm install` 与 `vue-tsc` 类型检查；改了 Go 侧导出方法后先 `wails generate module` 重新生成 `frontend/wailsjs/**` 绑定；

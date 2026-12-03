@@ -8,7 +8,10 @@
 # 说明：
 # * 本机没有 wails CLI 也可用：图标 / 清单 / 版本资源来自已提交的 SerialMateX-res.syso；
 #   Go 1.27 下 `wails build` 会报 "internal error: package bytes without types was imported"，
-#   所以这里直接用 go build。
+#   所以这里直接用 go build — 但必须带 wails build 自己用的那两个标签，
+#   否则编出来的是个假 exe：弹框「Wails applications will not build without the correct build tags」。
+#   这里照抄 wails v2 生产构建的参数：
+#     -tags desktop,production  +  -ldflags "-w -s -H windowsgui"（-H windowsgui 免开控制台窗口）
 # * 前端构建的临时目录改到 build\tmp：esbuild 在 %TEMP% 里清理临时文件时可能被系统拦下
 #   （Access is denied），放到仓库内更稳。
 param(
@@ -45,7 +48,7 @@ try {
   $exe = Join-Path $outDir ("SerialMateX-{0}.exe" -f $version)
 
   Write-Host ("== go build -> {0}" -f $exe) -ForegroundColor Cyan
-  go build -trimpath -o $exe .
+  go build -tags 'desktop,production' -trimpath -ldflags '-w -s -H windowsgui' -o $exe .
   if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
 
   Write-Host ("OK  {0} ({1:N1} MB)" -f $exe, ((Get-Item $exe).Length / 1MB)) -ForegroundColor Green
