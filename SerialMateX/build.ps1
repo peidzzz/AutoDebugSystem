@@ -29,6 +29,15 @@ try {
   }
   $version = $Matches[1]
 
+  # 版本资源（图标 / 清单 / FileVersion）跟着 main.go 走：先重建 syso，避免只改 main.go 时文件属性落后
+  # tools\gensyso 是独立 module，必须进它自己的目录跑
+  Write-Host "== go run . (tools/gensyso)" -ForegroundColor Cyan
+  Push-Location (Join-Path $pkg "tools\gensyso")
+  try {
+    go run .
+    if ($LASTEXITCODE -ne 0) { throw "gensyso 失败" }
+  } finally { Pop-Location }
+
   if (-not $SkipFrontend) {
     $tmp = Join-Path $pkg "build\tmp"
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
