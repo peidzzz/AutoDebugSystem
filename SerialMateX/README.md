@@ -1,8 +1,8 @@
 # SerialMateX - 现代化串口调试助手
 
-![License](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Wails](https://img.shields.io/badge/Wails-v2-red.svg) ![Vue](https://img.shields.io/badge/Vue-3-green.svg) ![Tailwind](https://img.shields.io/badge/Tailwind-v4-cyan.svg)
+![License](https://img.shields.io/badge/License-GPLv3-blue.svg) ![Wails](https://img.shields.io/badge/Wails-v2-red.svg) ![Vue](https://img.shields.io/badge/Vue-3-green.svg)
 
-**SerialMateX** 是一款基于 **Go (Wails)** 和 **Vue 3** 构建的跨平台串口调试工具。它摒弃了传统工控软件陈旧的界面，采用了现代化的扁平设计与 **莫兰迪 (Morandi)** 配色风格，致力于为嵌入式开发者提供既美观又高效的调试体验。
+**SerialMateX** 是一款基于 **Go (Wails)** 和 **Vue 3** 构建的 Windows 桌面串口调试工具。它摒弃了传统工控软件陈旧的界面，采用了现代化的扁平设计与 **莫兰迪 (Morandi)** 配色风格，致力于为嵌入式开发者提供既美观又高效的调试体验。
 
 ## 🧭 界面布局 (Layout)
 
@@ -49,7 +49,7 @@
 
 * **TASK STATUS（仅 TASK 页显示，位于 TASK SETTINGS 下方）**：五行实时状态——`当前轮次`（显示为 `已运行次数次/运行次数次`，例如 `0次/3次`，分母就是上面的“运行次数”）、`正常次数`（一轮里所有命令都跑完才 +1，从 0 开始，绿色显示）、`电源状态`（`ON` / `OFF`，默认 `OFF`，`ON` 时为绿色）、`下一动作`（实时倒计时 `4 秒后掉电` / `3 秒后上电`；异常暂停时显示「已暂停」，其余时刻显示 `—`）、`当前电流`（**当前版本固定显示 `NULL`**、数值框置灰不可改，标签文字与其它行一致，只保留单位 `A` 的展示位；后续版本接入采样后按**两位整数 + 一位小数**显示，例如 `12.3 A`）。
 
-* **右侧栏 AUTO CMD**：顶部 `AUTO CMD` 标题右侧是同一行、同尺寸的三个按钮 `新增` / `删除` / `导入`（导入会弹出文件选择框读取 `.txt` 并覆盖当前列表；导出入口已按需求移除，但 `auto_cmd.txt` 仍随每次编辑实时落盘，需要备份时直接复制该文件即可）；中间是命令列表——每行最左边是从 1 开始的**序号**，接着是 **TX / RX 标志**（`TX` 绿色、`RX` 红色），中间是命令文本，最右边是**行尾数字（0 ~ 99，**个位数只显示一位并居中**，超两位不可保存）。单击选中，**双击命令文本弹窗编辑**：弹窗里左侧标志可切换 TX / RX，右侧数字框直接改数字（**只允许两位数字，超过两位会提示“只能输入两位数字（00 ~ 99）”并拒绝保存**），`Ctrl+Enter` 或数字框回车保存，清空命令内容后保存即删除该行；已没有单独的数字编辑窗口。有选中时点 `新增` 会**插入到选中这条的上方**，无选中时追加到末尾。列表内容实时写入 `config\` 目录的 `auto_cmd.txt`。底部按钮为 `启动` / `停止`：停止时按钮**外围一圈呼吸灯**（缓慢明暗），点一下变为 `停止`，边框改为**顺时针流转的流光**（SVG 描边 + `pathLength` 归一化，整圈按弧长匀速流动，长边短边速度一致），两种状态下的按钮填充色都偏浅。
+* **右侧栏 AUTO CMD**：顶部第一行是 `Auto cmd` 标题、命令条数与**集合下拉框**——默认那套就是原来的 `config\auto_cmd.txt`，点 `+` 可以新建一套（名字直接当文件名，存到 `config\auto_cmds\<名字>.txt`，建完自动切过去），换套即换一整份命令表，当前用的是哪套会被记住（`config\auto_cmd_active.txt`），下次启动自动切回；非默认集合右边还会出现 `−` 用来删除（先切回默认再删文件，删掉不能恢复）。第二行是同一行、同尺寸的四个按钮 `新增` / `删除` / `导入` / `导出`：`导入` 弹出文件选择框读取 `.txt` 并**覆盖当前这套集合**；`导出` 弹出「另存为」对话框，由你指定路径（默认文件名 `auto_cmd_export_<时间戳>.txt`）。中间是命令列表——每行最左边是从 1 开始的**序号**，接着是 **TX / RX 标志**（`TX` 绿色、`RX` 红色），中间是命令文本，最右边是**行尾数字（0 ~ 99，**个位数只显示一位并居中**，超两位不可保存）。单击选中，**双击命令文本弹窗编辑**：弹窗里左侧标志可切换 TX / RX，右侧数字框直接改数字（**只允许两位数字，超过两位会提示“只能输入两位数字（00 ~ 99）”并拒绝保存**），`Ctrl+Enter` 或数字框回车保存，清空命令内容后保存即删除该行；已没有单独的数字编辑窗口。有选中时点 `新增` 会**插入到选中这条的上方**，无选中时追加到末尾。列表内容实时写入当前集合对应的文件。底部按钮为 `启动` / `停止`：停止时按钮**外围一圈呼吸灯**（缓慢明暗），点一下变为 `停止`，边框改为**顺时针流转的流光**（SVG 描边 + `pathLength` 归一化，整圈按弧长匀速流动，长边短边速度一致），两种状态下的按钮填充色都偏浅。任务运行中集合下拉与四个按钮都会置灰。
 
   **功能键（非字母数字按键）**：命令文本里可以写按键标记，发送时会被替换成对应的控制序列，标记原样保存在配置文件中：
 
@@ -61,8 +61,13 @@
   | `{HOME}` / `{END}` | `ESC[H` / `ESC[F` | `{PGUP}` / `{PGDN}` | `ESC[5~` / `ESC[6~` |
   | `{DEL}` / `{INS}` | `ESC[3~` / `ESC[2~` | `{BS}` / `{BACKSPACE}` | 0x7F |
   | `{SPACE}` | 空格 | `{0xNN}` | 任意单字节（十六进制） |
+| `{CTRL+C}` / `{C-C}` | 0x03（中断 / 复制） | `{CTRL+D}` | 0x04（结束输入） |
+| `{CTRL+Z}` | 0x1A | `{CTRL+]}` / `{CTRL+[}` | 0x1D / 0x1B |
+| `{SHIFT+TAB}` | `ESC[Z`（反向制表） | `{CTRL+UP}` / `{SHIFT+UP}` | `ESC[1;5A` / `ESC[1;2A` |
 
-  例：`AT+RST{ENTER}` → `AT+RST\r`；`{UP}{ENTER}` → `ESC[A\r`；`AT+{0x01}{ENTER}` → `AT+` 后跟 0x01 与回车。标记大小写不敏感；**如果命令末尾既没有 `{ENTER}` 也没有 `{LF}`，程序会自动补一个 `\r`**（与手动输入回车等价）。弹窗里有 15 个功能键按钮，点一下就把标记插到光标处。
+  `{CTRL+A}` ~ `{CTRL+Z}` 发的是对应的控制字节（字母与 0x1F 相与），`{CTRL+@}` 发 0x00、`{CTRL+?}` 发 0x7F；方向键可以叠修饰键，`{CTRL+UP}` / `{SHIFT+DOWN}` 这类发 `ESC[1;5A` / `ESC[1;2B`。写法大小写不敏感，`{CTRL+C}`、`{ctrl+c}`、`{C-C}` 等价。
+
+  例：`AT+RST{ENTER}` → `AT+RST\r`；`{UP}{ENTER}` → `ESC[A\r`；`AT+{0x01}{ENTER}` → `AT+` 后跟 0x01 与回车。标记大小写不敏感；**如果命令末尾既没有 `{ENTER}` 也没有 `{LF}`，程序会自动补一个 `\r`**（与手动输入回车等价）。弹窗里的功能键按钮点一下就把标记插到光标处，TX 下还额外有 `Ctrl+C` / `Ctrl+D` / `Ctrl+Z` / `Ctrl+]` / `Shift+Tab` 五个组合键按钮（RX 是文本匹配，只显示 `{AND}`）。
 
   ```text
   # SerialMateX AUTO CMD 命令列表
@@ -158,70 +163,18 @@
     * 构建工具: Vite 6
     * 样式库: **Tailwind CSS v4**
 
-## 📦 安装 (Installation)
+## 📦 安装与运行 (Installation)
 
-### Windows & macOS
+Windows 免安装：从 [Releases](https://github.com/peidzzz/AutoDebugSystem/releases) 下载 SerialMateX-v<版本>.exe（例如 SerialMateX-v0.0.3.exe），双击即可运行。程序依赖系统的 **WebView2 运行时**（Win10/11 一般自带；缺失时装微软的 Evergreen 运行时）。
 
-从 [Releases](https://github.com/TheWinds071/serial-mate/releases) 页面下载对应平台的安装包：
-* **Windows**: 下载 `.exe` 文件直接运行
-* **macOS**: 下载 `.app.zip` 文件解压后运行
+> 若双击后窗口不出现，通常是安全软件把 WebView2 的控制器进程拦了：把 exe 所在目录加进信任，或先单独启动一次 msedgewebview2.exe 再双击。
 
-### Linux
+配置文件都在 exe 同级的 config\\ 目录里（pwr_dev.ini、	ask_config.ini、uto_cmd.txt、uto_cmd_active.txt、uto_cmds\\），升级时只替换 exe，配置和命令表都会保留。
 
-#### 推荐：使用包管理器安装
+源码编译见仓库根目录 README 的「五、编译」：powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\\build.ps1，产物为 uild\\bin\\SerialMateX-v<版本>.exe。
 
-Serial Mate 提供了针对不同 Linux 发行版的原生包，推荐通过包管理器安装以获得最佳体验：
+## 🛠 技术栈 (Tech Stack)
 
-**Ubuntu / Debian:**
-
-```bash
-# Ubuntu 22.04 / Debian 12 (webkit 4.0)
-wget https://github.com/TheWinds071/serial-mate/releases/download/vX.X.X/serial-mate-X.X.X-ubuntu-22.04-amd64.deb
-sudo dpkg -i serial-mate-X.X.X-ubuntu-22.04-amd64.deb
-sudo apt-get install -f  # 自动安装依赖
-
-# Ubuntu 24.04 及更新版本 (webkit 4.1)
-wget https://github.com/TheWinds071/serial-mate/releases/download/vX.X.X/serial-mate-X.X.X-ubuntu-24.04-amd64.deb
-sudo dpkg -i serial-mate-X.X.X-ubuntu-24.04-amd64.deb
-sudo apt-get install -f
-```
-
-**Fedora:**
-
-```bash
-# Fedora 40/41
-sudo dnf install https://github.com/TheWinds071/serial-mate/releases/download/vX.X.X/serial-mate-X.X.X-fedora40-amd64.rpm
-```
-
-安装后，可以从应用菜单启动 Serial Mate，或在终端运行：
-
-```bash
-serial-mate
-```
-
-#### 使用原始二进制文件
-
-如果您的发行版不在上述列表中，也可以下载原始二进制文件：
-
-```bash
-# 下载二进制文件
-wget https://github.com/TheWinds071/serial-mate/releases/download/vX.X.X/serial-mate-linux-amd64
-chmod +x serial-mate-linux-amd64
-./serial-mate-linux-amd64
-```
-
-**注意**: 运行原始二进制文件需要系统已安装 WebKitGTK 库。根据您的发行版安装对应依赖：
-
-```bash
-# Ubuntu 22.04 / Debian 12
-sudo apt-get install libgtk-3-0 libwebkit2gtk-4.0-37
-
-# Ubuntu 24.04 及更新版本
-sudo apt-get install libgtk-3-0 libwebkit2gtk-4.1-0
-
-# Fedora
-sudo dnf install gtk3 webkit2gtk4.1
-
-# Arch Linux
-sudo pacman -S gtk3 webkit2gtk
-``` 
+* **后端 (Backend)**: Go (Golang)，框架 [Wails v2](https://wails.io/)，串口库 go.bug.st/serial
+* **前端 (Frontend)**: TypeScript + Vue 3 (Composition API) + Vite 6，接收区 [xterm.js](https://xtermjs.org/)，绘图 ECharts
+* **界面**: 纯手写 CSS（CSS 变量 + 莫兰迪主题），没有引入 Tailwind 等样式框架

@@ -16,6 +16,26 @@ export namespace main {
 	        this.text = source["text"];
 	    }
 	}
+	export class AutoCmdSet {
+	    name: string;
+	    path: string;
+	    count: number;
+	    active: boolean;
+	    builtin: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoCmdSet(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.count = source["count"];
+	        this.active = source["active"];
+	        this.builtin = source["builtin"];
+	    }
+	}
 	export class PwrDevice {
 	    name: string;
 	    port: string;

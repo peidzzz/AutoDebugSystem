@@ -74,8 +74,15 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version = $version"
 
-      - name: List release assets
-        run: ls -lh release-assets/
+      - name: Prepare assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=$(ls release-assets/SerialMateX-*.exe | head -n1)
+          # 应用内「检查更新」按固定名字 SerialMateX.exe 找附件（见 pkg/updater getAssetName），
+          # 所以带版本号的那份留给人下载，再复制一份固定名字的给自动更新用。
+          cp "$exe" release-assets/SerialMateX.exe
+          ls -lh release-assets/
 
       - name: Create release and upload assets
         uses: softprops/action-gh-release@v1
@@ -91,6 +98,7 @@ jobs:
             ## 安装 / Installation
 
             **Windows:** 下载 `SerialMateX-${{ steps.version.outputs.version }}.exe`，双击运行，免安装。
+            同版本的 `SerialMateX.exe` 是给应用内「检查更新」用的固定文件名，内容与上面一致。
 
             如果双击后窗口打不开，通常是安全软件拦截了 WebView2 的控制器进程，
             把 exe 所在目录加进信任名单即可；其余功能说明见仓库 README。

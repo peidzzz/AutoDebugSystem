@@ -16,6 +16,18 @@ export function ExportAutoCmds():Promise<string>;
 
 export function ExportAutoCmdsTo(arg1:string,arg2:time.Time):Promise<string>;
 
+export function ExportAutoCmdsToFile(arg1:string):Promise<void>;
+
+export function CreateAutoCmdSet(arg1:string):Promise<void>;
+
+export function DeleteAutoCmdSet(arg1:string):Promise<void>;
+
+export function GetActiveAutoCmdSet():Promise<string>;
+
+export function ListAutoCmdSets():Promise<Array<main.AutoCmdSet>>;
+
+export function SwitchAutoCmdSet(arg1:string):Promise<void>;
+
 export function GetAutoCmdPath():Promise<string>;
 
 export function GetAutoCmds():Promise<Array<main.AutoCmd>>;

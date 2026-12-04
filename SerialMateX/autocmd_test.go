@@ -390,3 +390,133 @@ func TestExportImportAutoCmds(t *testing.T) {
 		t.Fatal("空文件导入应当报错")
 	}
 }
+
+// 组合键：{CTRL+C} 这类标记要被换成真正的控制字节，认不出的组合原样保留。
+func TestCmdKeyComboMarkers(t *testing.T) {
+	cases := []struct{ text, want string }{
+		{"{CTRL+C}", "\x03"},
+		{"{ctrl+c}", "\x03"},
+		{"{CTRL+D}", "\x04"},
+		{"{CTRL+Z}", "\x1a"},
+		{"{CTRL+[}", "\x1b"},
+		{"{CTRL+?}", "\x7f"},
+		{"{CTRL+@}", "\x00"},
+		{"{C-C}", "\x03"},
+		{"{SHIFT+TAB}", "\x1b[Z"},
+		{"{SHIFT+UP}", "\x1b[1;2A"},
+		{"{CTRL+LEFT}", "\x1b[1;5D"},
+		{"{CTRL+9}", "{CTRL+9}"},
+		{"AT{CTRL+C}", "AT\x03"},
+	}
+	for _, c := range cases {
+		got, err := encodeCmdPayload(c.text, false, false)
+		if err != nil {
+			t.Fatalf("%q 编码失败: %v", c.text, err)
+		}
+		if string(got) != c.want {
+			t.Fatalf("%q 编码为 %q，期望 %q", c.text, string(got), c.want)
+		}
+	}
+}
+
+// 多套命令：新建会自动切换，默认集合仍是 auto_cmd.txt，删除当前集合要被拒绝。
+func TestAutoCmdSets(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SERIALMATEX_AUTOCMD_DIR", dir)
+	app := &App{}
+
+	// 默认集合：路径不变，仍然写 auto_cmd.txt
+	if err := app.SaveAutoCmds([]AutoCmd{{Type: "TX", Number: 0, Text: "ping", Enter: true}}); err != nil {
+		t.Fatalf("保存默认集合失败: %v", err)
+	}
+	if got := app.GetActiveAutoCmdSet(); got != autoCmdDefaultSetName {
+		t.Fatalf("默认集合名 %q", got)
+	}
+
+	// 新建集合会自动切过去
+	if err := app.CreateAutoCmdSet("板卡A"); err != nil {
+		t.Fatalf("新建集合失败: %v", err)
+	}
+	if got := app.GetActiveAutoCmdSet(); got != "板卡A" {
+		t.Fatalf("新建后应切换到新集合，得到 %q", got)
+	}
+	path, _ := AutoCmdPath()
+	if filepath.Base(path) != "板卡A.txt" {
+		t.Fatalf("集合路径不对: %s", path)
+	}
+	if !strings.HasSuffix(filepath.Dir(path), autoCmdSetsDirName) {
+		t.Fatalf("集合应放在 auto_cmds 目录: %s", path)
+	}
+	if err := app.SaveAutoCmds([]AutoCmd{{Type: "RX", Number: 3, Text: "ready", Enter: true}}); err != nil {
+		t.Fatalf("保存集合失败: %v", err)
+	}
+
+	sets := app.ListAutoCmdSets()
+	if len(sets) != 2 {
+		t.Fatalf("应有 2 套集合，得到 %#v", sets)
+	}
+	if sets[0].Name != autoCmdDefaultSetName || sets[0].Active {
+		t.Fatalf("默认集合应排第一且不再激活: %#v", sets[0])
+	}
+	if sets[0].Count != 1 || sets[1].Name != "板卡A" || sets[1].Count != 1 || !sets[1].Active {
+		t.Fatalf("集合统计不对: %#v", sets)
+	}
+
+	// 切回默认集合，命令内容应回到默认集合的内容
+	if err := app.SwitchAutoCmdSet(autoCmdDefaultSetName); err != nil {
+		t.Fatalf("切回默认失败: %v", err)
+	}
+	if got := app.GetAutoCmds(); len(got) != 1 || got[0].Text != "ping" {
+		t.Fatalf("默认集合内容不对: %#v", got)
+	}
+
+	// 当前集合不能删；默认集合不能删；非法名字要被拒绝
+	if err := app.SwitchAutoCmdSet("板卡A"); err != nil {
+		t.Fatalf("切到板卡A失败: %v", err)
+	}
+	if err := app.DeleteAutoCmdSet("板卡A"); err == nil {
+		t.Fatal("当前集合不应允许删除")
+	}
+	if err := app.DeleteAutoCmdSet(autoCmdDefaultSetName); err == nil {
+		t.Fatal("默认集合不应允许删除")
+	}
+	if err := app.CreateAutoCmdSet("坏/名字"); err == nil {
+		t.Fatal("非法集合名应被拒绝")
+	}
+	if err := app.CreateAutoCmdSet("板卡A"); err == nil {
+		t.Fatal("同名集合应被拒绝")
+	}
+
+	// 切走后可以删
+	if err := app.SwitchAutoCmdSet(autoCmdDefaultSetName); err != nil {
+		t.Fatalf("切回默认失败: %v", err)
+	}
+	if err := app.DeleteAutoCmdSet("板卡A"); err != nil {
+		t.Fatalf("删除集合失败: %v", err)
+	}
+	if len(app.ListAutoCmdSets()) != 1 {
+		t.Fatalf("删除后应只剩默认集合")
+	}
+}
+
+// 导出到用户指定的路径：字节原样写文件，能再解析回来。
+func TestExportAutoCmdsToFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SERIALMATEX_AUTOCMD_DIR", dir)
+	app := &App{}
+	want := []AutoCmd{{Type: "TX", Number: 2, Text: "AT+RST{ENTER}", Hex: false, Enter: true}}
+	if err := app.SaveAutoCmds(want); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "my_cmds.txt")
+	if err := app.ExportAutoCmdsToFile(out); err != nil {
+		t.Fatalf("导出失败: %v", err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("读导出文件失败: %v", err)
+	}
+	if !strings.Contains(string(got), "TX AT+RST{ENTER} 2") {
+		t.Fatalf("导出内容不对: %q", string(got))
+	}
+}

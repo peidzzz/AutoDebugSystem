@@ -28,7 +28,7 @@ use([
 provide(THEME_KEY, 'dark'); // Or dynamics based on app theme
 
 // 引入后端方法 (GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp)
-import { GetSerialPorts, OpenSerial, OpenTcpClient, OpenTcpServer, OpenUdp, Close as CloseConnection, SendData, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, SaveUIBackground } from '../wailsjs/go/main/App';
+import { GetSerialPorts, OpenSerial, OpenTcpClient, OpenTcpServer, OpenUdp, Close as CloseConnection, SendData, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, ExportAutoCmds, ListAutoCmdSets, SwitchAutoCmdSet, CreateAutoCmdSet, DeleteAutoCmdSet, SaveUIBackground } from '../wailsjs/go/main/App';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { shallowRef } from 'vue';
 import '@xterm/xterm/css/xterm.css';
@@ -589,6 +589,14 @@ const autoCmds = ref<AutoCmdModel[]>([]);
 const autoCmdSelected = ref(-1);
 const autoCmdPath = ref('');
 const autoRunning = ref(false);
+// 多套命令：默认那套就是原来的 auto_cmd.txt，其余在 auto_cmds\ 下各占一个文件
+interface AutoCmdSetInfo { name: string; path: string; count: number; active: boolean; builtin: boolean; }
+const autoCmdSets = ref<AutoCmdSetInfo[]>([]);
+const autoCmdSetName = ref('默认');
+const autoCmdNewSetOpen = ref(false);
+const autoCmdNewSetName = ref('');
+const autoCmdNewSetRef = ref<HTMLInputElement | null>(null);
+const autoCmdSetDeleteAsk = ref(false);
 type AutoCmdType = 'TX' | 'RX';
 interface AutoCmdModel { type: AutoCmdType; number: number; text: string; hex: boolean; enter: boolean; }
 // hex / enter 缺省为 false / true：只对 TX 有意义（RX 是文本包含匹配，两个开关会回落默认值），
@@ -605,6 +613,17 @@ const CMD_NUMBER_MAX = 99;
 // 数字显示：个位数就只显示一位（7 → "7"），两位数照旧（42 → "42"）
 const formatCmdNumber = (value: number): string => String(clampCmdNumber(value));
 
+const loadAutoCmdSets = async () => {
+  try {
+    const list = await ListAutoCmdSets();
+    autoCmdSets.value = (list ?? []) as unknown as AutoCmdSetInfo[];
+    const active = autoCmdSets.value.find(s => s.active);
+    if (active) autoCmdSetName.value = active.name;
+  } catch (e) {
+    console.error('读取命令集合失败:', e);
+  }
+};
+
 const loadAutoCmds = async () => {
   try {
     const list = await GetAutoCmds();
@@ -616,6 +635,7 @@ const loadAutoCmds = async () => {
       enter: c?.enter !== false
     }));
     autoCmdPath.value = await GetAutoCmdPath();
+    await loadAutoCmdSets();
     if (autoCmds.value.length === 0) autoCmdSelected.value = -1;
     else if (autoCmdSelected.value >= autoCmds.value.length) autoCmdSelected.value = autoCmds.value.length - 1;
   } catch (e) {
@@ -693,11 +713,26 @@ const cmdKeyButtons = [
   { label: 'Space', token: '{SPACE}', tip: '空格' }
 ];
 
+// 组合键：只对 TX 有意义（发送控制字节），RX 是文本匹配，不提供这些芯片
+const comboKeyButtons = [
+  { label: 'Ctrl+C', token: '{CTRL+C}', tip: '中断 / 复制（0x03）' },
+  { label: 'Ctrl+D', token: '{CTRL+D}', tip: '结束输入（0x04）' },
+  { label: 'Ctrl+Z', token: '{CTRL+Z}', tip: '挂起（0x1A）' },
+  { label: 'Ctrl+]', token: '{CTRL+]}', tip: 'Telnet 转义（0x1D）' },
+  { label: 'Shift+Tab', token: '{SHIFT+TAB}', tip: '反向制表（ESC [ Z）' }
+];
+
+// 组合键写法也支持 {CTRL-X}、{C-X} 和 {SHIFT+UP} 这类带修饰的方向键，后端统一解析
+const canDeleteAutoCmdSet = computed(() => {
+  const set = autoCmdSets.value.find(s => s.name === autoCmdSetName.value);
+  return !!set && !set.builtin;
+});
+
 // RX 判定可以用 {AND} 把一条命令拆成多段期望，所以只在 RX 模式下提供这个芯片
 const dialogKeyButtons = computed(() =>
   autoCmdDialog.type === 'RX'
     ? [...cmdKeyButtons, { label: 'AND', token: '{AND}', tip: '多段期望分隔：都出现过即算命中（顺序不限）' }]
-    : cmdKeyButtons
+    : [...cmdKeyButtons, ...comboKeyButtons]
 );
 
 // {AND} 只对接收判定有意义；TX 命令里出现多半是写错了位置，保存前就拦下来
@@ -721,16 +756,80 @@ const insertCmdKey = (token: string) => {
   });
 };
 
-// 导入：弹文件选择框，选中后覆盖当前列表（导出入口已按需求移除，后端接口仍保留）
+// 导入：弹文件选择框，选中后覆盖当前集合的命令列表
 const importAutoCmds = async () => {
   try {
     const count = await ImportAutoCmds();
     if (count === '' || count === undefined) return; // 用户取消
     await loadAutoCmds();
     autoCmdSelected.value = -1;
-    showModal('导入成功', `已导入 ${count} 条命令，覆盖了当前列表。`, 'success');
+    showModal('导入成功', `已导入 ${count} 条命令，覆盖了当前集合。`, 'success');
   } catch (e) {
     showModal('导入失败', String(e), 'error');
+  }
+};
+
+// 导出：弹「另存为」对话框，由用户指定路径
+const exportAutoCmds = async () => {
+  try {
+    const path = await ExportAutoCmds();
+    if (!path) return; // 用户取消
+    showModal('导出成功', `已导出到：${path}`, 'success');
+  } catch (e) {
+    showModal('导出失败', String(e), 'error');
+  }
+};
+
+// 切换集合：切完重新读命令列表；当前集合由后端记忆，下次启动还是它
+const switchAutoCmdSet = async () => {
+  if (taskLocked.value) return;
+  const name = autoCmdSetName.value;
+  if (!name) return;
+  try {
+    const active = autoCmdSets.value.find(s => s.active);
+    if (!active || active.name !== name) await SwitchAutoCmdSet(name);
+    autoCmdSelected.value = -1;
+    await loadAutoCmds();
+  } catch (e) {
+    showModal('切换命令集合失败', String(e), 'error');
+    await loadAutoCmdSets();
+  }
+};
+
+const openAutoCmdNewSet = () => {
+  autoCmdNewSetOpen.value = true;
+  autoCmdNewSetName.value = '';
+  nextTick(() => autoCmdNewSetRef.value?.focus());
+};
+
+// 新建集合并立即切过去：默认集合仍是 auto_cmd.txt，新集合存在 auto_cmds\<名字>.txt
+const confirmCreateAutoCmdSet = async () => {
+  const name = autoCmdNewSetName.value.trim();
+  if (!name) return;
+  try {
+    await CreateAutoCmdSet(name);
+    autoCmdNewSetOpen.value = false;
+    autoCmdNewSetName.value = '';
+    autoCmdSelected.value = -1;
+    await loadAutoCmds();
+  } catch (e) {
+    showModal('新建命令集合失败', String(e), 'error');
+  }
+};
+
+// 后端不允许删除当前集合：先切到默认那套，再删掉原来那套
+const confirmDeleteAutoCmdSet = async () => {
+  autoCmdSetDeleteAsk.value = false;
+  const name = autoCmdSetName.value;
+  const fallback = autoCmdSets.value.find(s => s.builtin)?.name ?? '默认';
+  try {
+    await SwitchAutoCmdSet(fallback);
+    await DeleteAutoCmdSet(name);
+    autoCmdSelected.value = -1;
+    await loadAutoCmds();
+  } catch (e) {
+    showModal('删除命令集合失败', String(e), 'error');
+    await loadAutoCmds();
   }
 };
 
@@ -2944,10 +3043,48 @@ const writeNote = (text: string, color = 32) => {
     <!-- 右侧栏：AUTO CMD（宽度与左侧栏一致 288px，不随窗口缩放） -->
     <aside class="rail rail--r">
       <header class="cmd-head">
-        <div class="cmd-head-title">
-          <span class="eyebrow">Auto cmd</span>
-          <span class="count-pill mono">{{ autoCmds.length }}</span>
+        <div class="cmd-head-row">
+          <div class="cmd-head-title">
+            <span class="eyebrow">Auto cmd</span>
+            <span class="count-pill mono">{{ autoCmds.length }}</span>
+          </div>
+          <!-- 命令集合：默认那套就是原来的 auto_cmd.txt，其余各占 auto_cmds 下的一个文件 -->
+          <div class="cmd-set-wrap">
+            <select v-model="autoCmdSetName"
+                    class="set-select mono"
+                    :disabled="taskLocked || autoCmdSets.length === 0"
+                    title="切换命令集合（每套命令存一个文件）"
+                    @change="switchAutoCmdSet">
+              <option v-for="s in autoCmdSets" :key="s.name" :value="s.name">{{ s.name }}</option>
+            </select>
+            <button @click="openAutoCmdNewSet"
+                    :disabled="taskLocked"
+                    class="btn btn-xs btn-ghost"
+                    title="新建一套命令集合">+</button>
+            <button v-if="canDeleteAutoCmdSet"
+                    @click="autoCmdSetDeleteAsk = true"
+                    :disabled="taskLocked"
+                    class="btn btn-xs btn-ghost"
+                    title="删除当前这套命令集合">−</button>
+          </div>
         </div>
+
+        <!-- 新建集合：名字直接当文件名，非法字符后端会拒绝 -->
+        <div v-if="autoCmdNewSetOpen" class="cmd-set-new">
+          <input ref="autoCmdNewSetRef"
+                 v-model="autoCmdNewSetName"
+                 class="field mono"
+                 maxlength="32"
+                 placeholder="集合名，如 板卡A"
+                 title="最多 32 个字符，不能包含 \ / : * ? &quot; < > |"
+                 @keydown.enter.prevent="confirmCreateAutoCmdSet"
+                 @keydown.esc.prevent="autoCmdNewSetOpen = false" />
+          <button @click="confirmCreateAutoCmdSet"
+                  :disabled="!autoCmdNewSetName.trim()"
+                  class="btn btn-xs btn-primary">建</button>
+          <button @click="autoCmdNewSetOpen = false" class="btn btn-xs">取消</button>
+        </div>
+
         <div class="cmd-actions">
           <button @click="addAutoCmd"
                   :disabled="taskLocked"
@@ -2960,9 +3097,30 @@ const writeNote = (text: string, color = 32) => {
           <button @click="importAutoCmds"
                   :disabled="taskLocked"
                   class="btn btn-xs btn-ghost"
-                  title="从 txt 文件导入命令（覆盖当前列表）">导入</button>
+                  title="从 txt 文件导入命令（覆盖当前集合）">导入</button>
+          <button @click="exportAutoCmds"
+                  :disabled="taskLocked"
+                  class="btn btn-xs btn-ghost"
+                  title="把当前集合导出到指定路径">导出</button>
         </div>
       </header>
+
+      <!-- 删除集合确认：先切回默认那套，再从磁盘删掉这套文件 -->
+      <Transition name="modal-fade">
+        <div v-if="autoCmdSetDeleteAsk" class="modal-backdrop modal-backdrop--top">
+          <div class="modal modal--msg" @click.stop>
+            <div class="modal-head">
+              <div class="modal-title">删除命令集合</div>
+              <button @click="autoCmdSetDeleteAsk = false" class="modal-x" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+            </div>
+            <div class="modal-body">「{{ autoCmdSetName }}」这套命令会从磁盘删除，删掉后不能恢复；默认那套不受影响。</div>
+            <div class="modal-foot modal-foot--end">
+              <button @click="autoCmdSetDeleteAsk = false" class="btn">取消</button>
+              <button @click="confirmDeleteAutoCmdSet" class="btn btn-primary">删除</button>
+            </div>
+          </div>
+        </div>
+      </Transition>
 
       <!-- 命令列表：序号 + 文本，单击选中，双击编辑，点空白处取消选中；运行期间只读且高亮当前命令 -->
       <div class="cmd-list custom-scrollbar"
@@ -4370,16 +4528,34 @@ const writeNote = (text: string, color = 32) => {
 /* ---------------- 右栏 AUTO CMD ---------------- */
 .cmd-head {
   flex: none;
-  height: 52px;
-  padding: 0 8px 0 14px;
+  padding: 6px 8px 6px 14px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   border-bottom: 1px solid var(--line);
 }
+.cmd-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .cmd-head-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.cmd-actions { display: flex; align-items: center; gap: 2px; }
+.cmd-set-wrap { display: flex; align-items: center; gap: 2px; min-width: 0; justify-content: flex-end; }
+/* 集合下拉：宽度随右栏自适应，名字过长时省略 */
+.set-select {
+  min-width: 0;
+  max-width: 118px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--text-main);
+  font-size: 11px;
+  outline: none;
+  cursor: pointer;
+}
+.set-select:hover { border-color: var(--line-2); }
+.set-select:disabled { opacity: 0.55; cursor: not-allowed; }
+.cmd-set-new { display: flex; align-items: center; gap: 4px; }
+.cmd-set-new .field { flex: 1; min-width: 0; height: 24px; font-size: 11.5px; line-height: 22px; }
+.cmd-actions { display: flex; align-items: center; gap: 2px; justify-content: flex-end; }
 .cmd-list {
   flex: 1;
   min-height: 0;

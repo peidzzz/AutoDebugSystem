@@ -26,6 +26,30 @@ export function ExportAutoCmdsTo(arg1, arg2) {
   return window['go']['main']['App']['ExportAutoCmdsTo'](arg1, arg2);
 }
 
+export function ExportAutoCmdsToFile(arg1) {
+  return window['go']['main']['App']['ExportAutoCmdsToFile'](arg1);
+}
+
+export function CreateAutoCmdSet(arg1) {
+  return window['go']['main']['App']['CreateAutoCmdSet'](arg1);
+}
+
+export function DeleteAutoCmdSet(arg1) {
+  return window['go']['main']['App']['DeleteAutoCmdSet'](arg1);
+}
+
+export function GetActiveAutoCmdSet() {
+  return window['go']['main']['App']['GetActiveAutoCmdSet']();
+}
+
+export function ListAutoCmdSets() {
+  return window['go']['main']['App']['ListAutoCmdSets']();
+}
+
+export function SwitchAutoCmdSet(arg1) {
+  return window['go']['main']['App']['SwitchAutoCmdSet'](arg1);
+}
+
 export function GetAutoCmdPath() {
   return window['go']['main']['App']['GetAutoCmdPath']();
 }

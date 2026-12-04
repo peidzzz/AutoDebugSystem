@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,13 +25,28 @@ import (
 // 第 34 轮那种 “数字在类型后面” 的格式（“TX 0 AT+RST”）也能读，写回时会自动改成新格式。
 const autoCmdFileName = "auto_cmd.txt"
 
+// 多套命令（命令集合）：
+// 默认集合仍然就是上面这个 auto_cmd.txt（老用户升级后命令不会丢）；
+// 其余集合各存成 auto_cmds\<名字>.txt，auto_cmd_active.txt 记住当前用的是哪一套。
+const (
+	autoCmdSetsDirName   = "auto_cmds"
+	autoCmdActiveFileName = "auto_cmd_active.txt"
+	autoCmdDefaultSetName = "默认"
+	maxAutoCmdSetNameLen  = 32
+)
+
 // maxAutoCmdNumber 是数字框允许的最大值：界面上只保留两位。
 const maxAutoCmdNumber = 99
 
 // 导入 / 导出时用到的错误。
 var (
-	errNoAutoCmdInFile = errors.New("文件里没有可用的命令")
-	errBadExportDir    = errors.New("导出目录无效")
+	errNoAutoCmdInFile  = errors.New("文件里没有可用的命令")
+	errBadExportDir     = errors.New("导出目录无效")
+	errAutoCmdSetName    = errors.New("命令集合名不能为空，且不能包含 \\ / : * ? \" < > | 等字符")
+	errAutoCmdSetExists  = errors.New("同名命令集合已经存在")
+	errAutoCmdSetActive  = errors.New("正在使用这套命令，先切换到别的集合再删除")
+	errAutoCmdSetMissing = errors.New("命令集合不存在")
+	errAutoCmdSetBuiltin = errors.New("默认集合不能删除")
 )
 
 const autoCmdTemplate = `# SerialMateX AUTO CMD 命令列表
@@ -57,12 +73,64 @@ type AutoCmd struct {
 	Enter  bool   `json:"enter"`
 }
 
-// AutoCmdPath 返回 auto_cmd.txt 的路径：优先环境变量，否则与可执行文件同目录。
-func AutoCmdPath() (string, error) {
+// autoCmdRoot 返回命令配置所在目录：优先环境变量（测试隔离用），否则与可执行文件同目录的 config。
+func autoCmdRoot() string {
 	if dir := strings.TrimSpace(os.Getenv("SERIALMATEX_AUTOCMD_DIR")); dir != "" {
-		return filepath.Join(dir, autoCmdFileName), nil
+		return dir
 	}
-	return filepath.Join(configDir(), autoCmdFileName), nil
+	return configDir()
+}
+
+// autoCmdSetPath 返回某一套命令的文件路径；默认集合就是根目录下的 auto_cmd.txt。
+func autoCmdSetPath(root, name string) string {
+	if name == "" || name == autoCmdDefaultSetName {
+		return filepath.Join(root, autoCmdFileName)
+	}
+	return filepath.Join(root, autoCmdSetsDirName, name+".txt")
+}
+
+// readActiveAutoCmdSet 读当前集合名；文件不存在或内容非法时按默认集合处理。
+func readActiveAutoCmdSet(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, autoCmdActiveFileName))
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(string(data))
+	if name == autoCmdDefaultSetName || validateAutoCmdSetName(name) != nil {
+		return ""
+	}
+	return name
+}
+
+// writeActiveAutoCmdSet 记住当前集合；默认集合写空内容（保持与旧版本完全一致的 auto_cmd.txt）。
+func writeActiveAutoCmdSet(root, name string) error {
+	if name == autoCmdDefaultSetName {
+		name = ""
+	}
+	return writeFileAtomic(filepath.Join(root, autoCmdActiveFileName), name)
+}
+
+// validateAutoCmdSetName 校验集合名：非空、不含路径分隔符与 Windows 非法字符、不是 . / ..。
+func validateAutoCmdSetName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > maxAutoCmdSetNameLen || name == "." || name == ".." {
+		return errAutoCmdSetName
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`\/:*?"<>|`, r) {
+			return errAutoCmdSetName
+		}
+	}
+	return nil
+}
+
+// AutoCmdPath 返回当前集合文件的路径：优先环境变量指定的目录，否则 config 目录。
+func AutoCmdPath() (string, error) {
+	root := autoCmdRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	return autoCmdSetPath(root, readActiveAutoCmdSet(root)), nil
 }
 
 // ensureAutoCmdFile 在文件不存在时写入模板，保证用户能找到并手工编辑它。
@@ -351,10 +419,84 @@ func decodeCmdText(text string) string {
 			i += end
 			continue
 		}
+		// {CTRL+C} / {SHIFT+TAB} 这类组合键
+		if seq, ok := decodeCmdKeyCombo(inner); ok {
+			b.WriteString(seq)
+			i += end
+			continue
+		}
 		b.WriteString(text[i : i+end+1])
 		i += end
 	}
 	return b.String()
+}
+
+// decodeCmdKeyCombo 解析 {CTRL+C} / {SHIFT+TAB} 这类组合键标记。
+// 支持 CTRL+/CTRL-/C- 三种前缀写法，键名大小写不敏感；认不出的组合返回 false，标记原样保留。
+func decodeCmdKeyCombo(inner string) (string, bool) {
+	name := strings.ToUpper(strings.TrimSpace(inner))
+	for _, prefix := range []string{"CTRL+", "CTRL-", "C-"} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			return decodeCtrlKey(strings.TrimSpace(rest))
+		}
+	}
+	if rest, ok := strings.CutPrefix(name, "SHIFT+"); ok {
+		return decodeShiftKey(strings.TrimSpace(rest))
+	}
+	return "", false
+}
+
+// decodeCtrlKey 把 CTRL 组合键换算成终端控制字节：
+// CTRL+A ~ CTRL+Z 是字母本身 & 0x1F（Ctrl+C → 0x03），CTRL+@ / CTRL+SPACE → 0x00，
+// CTRL+[ / CTRL+\ / CTRL+] / CTRL+^ / CTRL+_ → 0x1B ~ 0x1F，CTRL+? → 0x7F；
+// 方向键等扩展键按 xterm 的 “CSI 1;5X” 形式发送。
+func decodeCtrlKey(key string) (string, bool) {
+	switch key {
+	case "@", "SPACE", "2":
+		return "\x00", true
+	case "[":
+		return "\x1b", true
+	case "\\":
+		return "\x1c", true
+	case "]":
+		return "\x1d", true
+	case "^":
+		return "\x1e", true
+	case "_":
+		return "\x1f", true
+	case "?":
+		return "\x7f", true
+	case "UP":
+		return "\x1b[1;5A", true
+	case "DOWN":
+		return "\x1b[1;5B", true
+	case "RIGHT":
+		return "\x1b[1;5C", true
+	case "LEFT":
+		return "\x1b[1;5D", true
+	}
+	if len(key) == 1 && key[0] >= 'A' && key[0] <= 'Z' {
+		return string([]byte{key[0] & 0x1f}), true
+	}
+	return "", false
+}
+
+// decodeShiftKey 把 SHIFT 组合键换算成 xterm 的扩展序列：
+// SHIFT+TAB → ESC [ Z（反向制表），SHIFT+方向键 → CSI 1;2X。
+func decodeShiftKey(key string) (string, bool) {
+	switch key {
+	case "TAB":
+		return "\x1b[Z", true
+	case "UP":
+		return "\x1b[1;2A", true
+	case "DOWN":
+		return "\x1b[1;2B", true
+	case "RIGHT":
+		return "\x1b[1;2C", true
+	case "LEFT":
+		return "\x1b[1;2D", true
+	}
+	return "", false
 }
 
 // decodeHexToken 解析 “0x0A” 这样的单字节标记。
@@ -446,6 +588,7 @@ func formatAutoCmds(cmds []AutoCmd) string {
 	b.WriteString("# 一行一条命令，格式：TX <命令文本> <数字> / RX <命令文本> <数字>（数字在行尾，0 ~ 99）\n")
 	b.WriteString("# 行尾可加 hex=1 / enter=0（只写在 TX 行，且只在非默认时写）\n")
 	b.WriteString("# 命令里可用功能键标记：{ENTER} {TAB} {ESC} {UP} {DOWN} {LEFT} {RIGHT} {HOME} {END} {PGUP} {PGDN} {DEL} {INS} {BACKSPACE} {SPACE} {0x1B}\n")
+	b.WriteString("# 组合键：{CTRL+C}（0x03，中断/复制）{CTRL+D} {CTRL+Z} {CTRL+[} {CTRL+]} {SHIFT+TAB}（反向制表）{SHIFT+UP/DOWN/LEFT/RIGHT} {CTRL+UP/DOWN/LEFT/RIGHT}\n")
 	b.WriteString("# RX 行可用 {AND} 连接多段期望，都出现过即算命中（顺序不限），如 RX Width x2{AND}Speed 8GT/s 00\n")
 	for _, cmd := range cmds {
 		// 一条命令只能占一行：换行符会被压成空格，避免破坏文件结构
@@ -511,26 +654,54 @@ func (a *App) ImportAutoCmdsFrom(path string) (int, error) {
 	return len(cmds), nil
 }
 
-// ExportAutoCmdsTo 把当前列表导出到 dir 下的 auto_cmd_export_<时间戳>.txt，返回完整路径。
+// ExportAutoCmdsTo 把当前列表导出到 dir 下的 auto_cmd_export_<时间戳>.txt，返回完整路径（测试与“快速备份”用）。
 func (a *App) ExportAutoCmdsTo(dir string, stamp time.Time) (string, error) {
 	if strings.TrimSpace(dir) == "" {
 		return "", errBadExportDir
 	}
 	name := "auto_cmd_export_" + stamp.Format("20060102_150405") + ".txt"
 	out := filepath.Join(dir, name)
-	if err := writeFileAtomic(out, formatAutoCmds(a.GetAutoCmds())); err != nil {
+	if err := a.ExportAutoCmdsToFile(out); err != nil {
 		return "", err
 	}
 	return out, nil
 }
 
-// ExportAutoCmds 把当前命令列表导出到 exe\config 目录（右上角“导出”按钮）。
+// ExportAutoCmdsToFile 把当前命令列表原样写到指定路径（用户在“另存为”里选的路径）。
+func (a *App) ExportAutoCmdsToFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return errBadExportDir
+	}
+	return writeFileAtomic(path, formatAutoCmds(a.GetAutoCmds()))
+}
+
+// ExportAutoCmds 弹出“另存为”对话框，由用户指定导出路径；返回实际保存的路径（取消时返回空串）。
 func (a *App) ExportAutoCmds() (string, error) {
-	path, err := AutoCmdPath()
-	if err != nil {
+	root := autoCmdRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
-	return a.ExportAutoCmdsTo(filepath.Dir(path), time.Now())
+	suggested := "auto_cmd_export_" + time.Now().Format("20060102_150405") + ".txt"
+	picked, dlgErr := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出 AUTO CMD 命令",
+		DefaultFilename: suggested,
+		DefaultDirectory: root,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "文本文件 (*.txt)", Pattern: "*.txt"},
+			{DisplayName: "所有文件", Pattern: "*.*"},
+		},
+	})
+	if dlgErr != nil {
+		return "", dlgErr
+	}
+	if picked == "" {
+		return "", nil // 用户取消
+	}
+	if err := a.ExportAutoCmdsToFile(picked); err != nil {
+		return "", err
+	}
+	return picked, nil
 }
 
 // ImportAutoCmds 弹出文件选择框，选中后导入并覆盖当前列表；返回给界面显示的说明。
@@ -558,4 +729,139 @@ func (a *App) ImportAutoCmds() (string, error) {
 		return "", impErr
 	}
 	return strconv.Itoa(n), nil
+}
+
+// AutoCmdSet 描述一套命令集合：默认集合就是根目录下的 auto_cmd.txt，
+// 其余集合各存成 auto_cmds\<名字>.txt。Count 是文件里的有效命令条数，Active 表示当前正在使用。
+type AutoCmdSet struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Count   int    `json:"count"`
+	Active  bool   `json:"active"`
+	Builtin bool   `json:"builtin"`
+}
+
+// GetActiveAutoCmdSet 返回当前集合名（默认集合为「默认」）。
+func (a *App) GetActiveAutoCmdSet() string {
+	name := readActiveAutoCmdSet(autoCmdRoot())
+	if name == "" {
+		return autoCmdDefaultSetName
+	}
+	return name
+}
+
+// ListAutoCmdSets 列出全部集合：默认集合排第一，其余按名字排序。
+func (a *App) ListAutoCmdSets() []AutoCmdSet {
+	root := autoCmdRoot()
+	_ = os.MkdirAll(root, 0o755)
+	active := readActiveAutoCmdSet(root)
+	defaultPath := filepath.Join(root, autoCmdFileName)
+	sets := []AutoCmdSet{{
+		Name:    autoCmdDefaultSetName,
+		Path:    defaultPath,
+		Count:   countAutoCmdFile(defaultPath),
+		Active:  active == "",
+		Builtin: true,
+	}}
+
+	entries, err := os.ReadDir(filepath.Join(root, autoCmdSetsDirName))
+	if err != nil {
+		return sets
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".txt") {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+		if name == autoCmdDefaultSetName || validateAutoCmdSetName(name) != nil {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := autoCmdSetPath(root, name)
+		sets = append(sets, AutoCmdSet{Name: name, Path: path, Count: countAutoCmdFile(path), Active: name == active})
+	}
+	return sets
+}
+
+// countAutoCmdFile 读一个命令文件里的有效条数；文件不存在或为空时返回 0。
+func countAutoCmdFile(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	return len(parseAutoCmdsText(string(data)))
+}
+
+// SwitchAutoCmdSet 切换当前使用的命令集合；集合文件不存在时补一份模板，再记住选择。
+func (a *App) SwitchAutoCmdSet(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = autoCmdDefaultSetName
+	}
+	if err := validateAutoCmdSetName(name); err != nil {
+		return err
+	}
+	root := autoCmdRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	path := autoCmdSetPath(root, name)
+	if _, err := os.Stat(path); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := writeFileAtomic(path, autoCmdTemplate); err != nil {
+			return err
+		}
+	}
+	return writeActiveAutoCmdSet(root, name)
+}
+
+// CreateAutoCmdSet 新建一套空命令集合（写入模板）并立刻切换过去。
+func (a *App) CreateAutoCmdSet(name string) error {
+	name = strings.TrimSpace(name)
+	if err := validateAutoCmdSetName(name); err != nil {
+		return err
+	}
+	if name == autoCmdDefaultSetName {
+		return errAutoCmdSetExists
+	}
+	root := autoCmdRoot()
+	if err := os.MkdirAll(filepath.Join(root, autoCmdSetsDirName), 0o755); err != nil {
+		return err
+	}
+	path := autoCmdSetPath(root, name)
+	if _, err := os.Stat(path); err == nil {
+		return errAutoCmdSetExists
+	}
+	if err := writeFileAtomic(path, autoCmdTemplate); err != nil {
+		return err
+	}
+	return writeActiveAutoCmdSet(root, name)
+}
+
+// DeleteAutoCmdSet 删除一套命令集合；默认集合与当前正在使用的集合不允许删除。
+func (a *App) DeleteAutoCmdSet(name string) error {
+	name = strings.TrimSpace(name)
+	if err := validateAutoCmdSetName(name); err != nil {
+		return err
+	}
+	if name == autoCmdDefaultSetName {
+		return errAutoCmdSetBuiltin
+	}
+	root := autoCmdRoot()
+	if readActiveAutoCmdSet(root) == name {
+		return errAutoCmdSetActive
+	}
+	if err := os.Remove(autoCmdSetPath(root, name)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errAutoCmdSetMissing
+		}
+		return err
+	}
+	return nil
 }
