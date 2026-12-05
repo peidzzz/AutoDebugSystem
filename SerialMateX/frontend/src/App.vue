@@ -41,6 +41,13 @@ import { SearchAddon } from '@xterm/addon-search';
 // 这里的 buffer 是字节数，receivedData 是字符数
 const MAX_BUFFER_SIZE = 1024 * 1024;
 
+// 逐字节追加。不能用 target.push(...bytes)：展开参数个数有上限（V8 实测 10 万~15 万之间），
+// 一帧里攒下的字节一旦超限就抛 RangeError: Maximum call stack size exceeded，
+// 整批数据被丢掉——设备吐得快、或者页面被浏览器节流（最小化/切后台/图表重绘）时最容易撞上。
+const appendBytes = (target: number[], bytes: number[]) => {
+  for (let i = 0; i < bytes.length; i++) target.push(bytes[i]);
+};
+
 // --- 1. 核心状态 ---
 const portList = ref<string[]>([]);
 const selectedPort = ref('');
@@ -1449,8 +1456,11 @@ const parseAndPlot = (newBytes: number[]) => {
 
     // 2. Hex Protocol: ... 0x00 0x00 0x80 0x7f
 
-    // Append to buffer
-    parserBuffer.push(...newBytes);
+    // Append to buffer（逐字节追加，见 appendBytes 的注释；同时兜住无包尾时无限增长）
+    appendBytes(parserBuffer, newBytes);
+    if (parserBuffer.length > MAX_BUFFER_SIZE) {
+        parserBuffer.splice(0, parserBuffer.length - MAX_BUFFER_SIZE);
+    }
     
     // Look for suffix
     // We need to find the sequence 00 00 80 7f
@@ -1852,8 +1862,8 @@ const processIncomingBatch = (): number => {
         // 1. 绘图解析
         parseAndPlot(consolidatedBytes);
 
-        // 2. 更新 rawDataBuffer
-        rawDataBuffer.value.push(...consolidatedBytes);
+        // 2. 更新 rawDataBuffer（逐字节追加：一帧攒下的数据可能超过 push(...) 的参数上限）
+        appendBytes(rawDataBuffer.value, consolidatedBytes);
         if (rawDataBuffer.value.length > MAX_BUFFER_SIZE) {
              const overflow = rawDataBuffer.value.length - MAX_BUFFER_SIZE;
              rawDataBuffer.value.splice(0, overflow);

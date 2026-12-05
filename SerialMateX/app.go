@@ -55,6 +55,10 @@ type App struct {
 
 	// 任务执行引擎（TASK / AUTO CMD 的自动化测试）
 	task taskEngine
+
+	// 串口收到的数据先在这里攒着，由 rxFlusher 每 20ms 合并成一条事件发给界面
+	rxMu      sync.Mutex
+	rxPending []byte
 }
 
 // NewApp creates a new App application struct
@@ -445,9 +449,57 @@ func (a *App) OpenUdp(localPort string, remoteIp string, remotePort string) stri
 
 // --- 通用方法 ---
 
+// 串口收到的数据不再一包一条事件：设备狂吐时 WebView 的消息队列会被撑爆，
+// 界面表现为「停止接收」。这里先攒着，rxFlusher 每 20ms 合并发一次。
+const rxFlushInterval = 20 * time.Millisecond
+
+// rxEmitHook 是测试注入点：替换真正的 runtime.EventsEmit。
+var rxEmitHook func([]byte)
+
+// queueRxData 把一批串口字节接到待发送缓冲后面。
+func (a *App) queueRxData(b []byte) {
+	a.rxMu.Lock()
+	a.rxPending = append(a.rxPending, b...)
+	a.rxMu.Unlock()
+}
+
+// flushRxData 把攒下的字节合并成一条事件发出去；没有数据时什么也不做。
+func (a *App) flushRxData() {
+	a.rxMu.Lock()
+	if len(a.rxPending) == 0 {
+		a.rxMu.Unlock()
+		return
+	}
+	data := a.rxPending
+	a.rxPending = nil
+	a.rxMu.Unlock()
+
+	if rxEmitHook != nil {
+		rxEmitHook(data)
+		return
+	}
+	runtime.EventsEmit(a.ctx, "serial-data", data)
+}
+
+// rxFlusher 周期性把攒下的串口数据发给界面；连接关闭时把余下的发完再退出。
+func (a *App) rxFlusher(stop chan struct{}) {
+	ticker := time.NewTicker(rxFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			a.flushRxData()
+			return
+		case <-ticker.C:
+			a.flushRxData()
+		}
+	}
+}
+
 func (a *App) startReadLoop(reader io.Reader) {
 	a.isConnected = true
 	a.readStopChan = make(chan struct{})
+	go a.rxFlusher(a.readStopChan)
 
 	go func() {
 		buff := make([]byte, 4096)
@@ -469,12 +521,11 @@ func (a *App) startReadLoop(reader io.Reader) {
 					continue
 				}
 
-				fmt.Printf("[DEBUG] Recv %d bytes\n", n)
 				dataToSend := make([]byte, n)
 				copy(dataToSend, buff[:n])
 				// 任务引擎需要同一份数据做 RX 匹配 / 日志 / 电流采样。
 				a.task.feed(dataToSend)
-				runtime.EventsEmit(a.ctx, "serial-data", dataToSend)
+				a.queueRxData(dataToSend)
 			}
 		}
 	}()

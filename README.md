@@ -128,7 +128,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.0.3.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.0.4.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -180,13 +180,13 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 ```powershell
 # 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
 powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
-# 产出 SerialMateX\build\bin\SerialMateX-v0.0.3.exe
+# 产出 SerialMateX\build\bin\SerialMateX-v0.0.4.exe
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
 * 图标 / 清单 / 版本资源由仓库里已提交的 `SerialMateX-res.syso` 提供；Go 1.27 下 `wails build` 会报 `internal error: package "bytes" without types was imported`，所以脚本直接调 `go build -tags desktop,production -ldflags "-w -s -H windowsgui"`（照抄 `wails build` 的生产构建参数）。**别省掉这些参数**：不带标签编出来的 exe 只会弹一句「Wails applications will not build without the correct build tags」；
 * 有可用的 Wails CLI 时也可以 `cd SerialMateX && wails build`，但产出是 `build/bin/SerialMateX.exe`，文件名不带版本号；
-* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；资源管理器里看到的文件版本（`0.0.3.0`）由 syso 提供，`build.ps1` 每次编译都会先跑 `tools/gensyso` 重新读 main.go 生成 syso，不用手改；
+* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；资源管理器里看到的文件版本（`0.0.4.0`）由 syso 提供，`build.ps1` 每次编译都会先跑 `tools/gensyso` 重新读 main.go 生成 syso，不用手改；
 * 首次构建会自动 `npm install` 与 `vue-tsc` 类型检查；改了 Go 侧导出方法后先 `wails generate module` 重新生成 `frontend/wailsjs/**` 绑定；
 * 只发布 Windows 版：`.github/workflows/build-release.yml` 只保留 `windows-latest` 一个 job，macOS / Linux 的安装包与 `packaging/` 已移除。
 

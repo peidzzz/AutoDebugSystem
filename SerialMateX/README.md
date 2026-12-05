@@ -165,7 +165,7 @@
 
 ## 📦 安装与运行 (Installation)
 
-Windows 免安装：从 [Releases](https://github.com/peidzzz/AutoDebugSystem/releases) 下载 SerialMateX-v<版本>.exe（例如 SerialMateX-v0.0.3.exe），双击即可运行。程序依赖系统的 **WebView2 运行时**（Win10/11 一般自带；缺失时装微软的 Evergreen 运行时）。
+Windows 免安装：从 [Releases](https://github.com/peidzzz/AutoDebugSystem/releases) 下载 SerialMateX-v<版本>.exe（例如 SerialMateX-v0.0.4.exe），双击即可运行。程序依赖系统的 **WebView2 运行时**（Win10/11 一般自带；缺失时装微软的 Evergreen 运行时）。
 
 > 若双击后窗口不出现，通常是安全软件把 WebView2 的控制器进程拦了：把 exe 所在目录加进信任，或先单独启动一次 msedgewebview2.exe 再双击。
 
