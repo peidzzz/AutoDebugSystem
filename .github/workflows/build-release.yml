@@ -38,6 +38,10 @@ jobs:
           cache: npm
           cache-dependency-path: SerialMateX/frontend/package-lock.json
 
+      - name: Install frontend dependencies
+        working-directory: SerialMateX/frontend
+        run: npm ci
+
       - name: Build with build.ps1
         shell: pwsh
         run: |
