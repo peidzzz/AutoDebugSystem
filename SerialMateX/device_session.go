@@ -33,7 +33,7 @@ type DeviceInfo struct {
 // 定义成变量是为了单元测试能塞进 net.Pipe。
 var openDeviceTransport = func(cfg DeviceConfig) (io.ReadWriteCloser, error) {
 	if cfg.Kind == DeviceSSH {
-		return nil, errors.New("SSH 连接尚未实现")
+		return openSSHTransport(cfg)
 	}
 	port, err := serial.Open(cfg.Port, buildSerialMode(cfg.BaudRate, cfg.DataBits, cfg.StopBits, cfg.Parity))
 	if err != nil {
