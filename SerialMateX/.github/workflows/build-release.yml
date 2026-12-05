@@ -57,6 +57,9 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Download exe
         uses: actions/download-artifact@v4
         with:
@@ -84,21 +87,37 @@ jobs:
           cp "$exe" release-assets/SerialMateX.exe
           ls -lh release-assets/
 
+      - name: Compose release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          notes="docs/releases/${version}.md"
+          {
+            if [ -f "$notes" ]; then
+              cat "$notes"
+              echo
+            else
+              echo "SerialMateX ${version}"
+              echo
+            fi
+
+            echo "---"
+            echo
+            echo "## 安装 / Installation"
+            echo
+            echo "**Windows:** 下载 \`SerialMateX-${version}.exe\`，双击运行，免安装。"
+            echo "同版本的 \`SerialMateX.exe\` 是给应用内「检查更新」用的固定文件名，内容与上面一致。"
+            echo
+            echo "如果双击后窗口打不开，通常是安全软件拦截了 WebView2 的控制器进程，"
+            echo "把 exe 所在目录加进信任名单即可；其余功能说明见仓库 README。"
+          } > release-notes.md
+          head -n 20 release-notes.md
+
       - name: Create release and upload assets
         uses: softprops/action-gh-release@v1
         with:
           files: release-assets/*
           draft: false
           prerelease: false
-          body: |
-            SerialMateX ${{ steps.version.outputs.version }}
-
-            ---
-
-            ## 安装 / Installation
-
-            **Windows:** 下载 `SerialMateX-${{ steps.version.outputs.version }}.exe`，双击运行，免安装。
-            同版本的 `SerialMateX.exe` 是给应用内「检查更新」用的固定文件名，内容与上面一致。
-
-            如果双击后窗口打不开，通常是安全软件拦截了 WebView2 的控制器进程，
-            把 exe 所在目录加进信任名单即可；其余功能说明见仓库 README。
+          body_path: release-notes.md

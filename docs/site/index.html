@@ -283,11 +283,11 @@
   <section class="hero">
     <div class="wrap">
       <div class="intro">
-        <p class="eyebrow fade d1">Windows 桌面工具 · v0.0.2</p>
+        <p class="eyebrow fade d1">Windows 桌面工具 · v0.0.5</p>
         <h1 class="fade d2">把串口调试，<br>收进一个窗口。</h1>
         <p class="lead fade d3">SerialMateX 是给 STM32 这类调试板准备的上位机：串口终端、AUTO CMD 自动命令、J&#8209;Link 供电与功耗、PING 与 RX 曲线，都在同一页里。不用开三个工具对日志。</p>
         <div class="actions fade d3">
-          <a class="btn btn-primary" href="#whats-new">看 v0.0.2 更新</a>
+          <a class="btn btn-primary" href="#whats-new">看 v0.0.5 更新</a>
           <a class="btn btn-ghost" href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">打开 GitHub 仓库 ↗</a>
         </div>
         <div class="hero-meta fade d4">
@@ -366,7 +366,7 @@
           <li class="step">
             <span class="num">1</span>
             <div>
-              <h3>双击 SerialMateX-v0.0.2.exe</h3>
+              <h3>双击 SerialMateX-v0.0.5.exe</h3>
               <p>单文件、免安装。如果窗口没有弹出来，通常是安全软件拦住了 WebView2 控制器，把这个目录加进信任即可。</p>
             </div>
           </li>
@@ -406,17 +406,17 @@
       <div class="release">
         <div>
           <p class="eyebrow">更新日志</p>
-          <p class="version"><b>v0.0.2</b><span>当前版本</span></p>
-          <p class="release-note">这一版把「看日志」和「确认回复」这两件最常做的事补完了：接收区换成终端，日志能搜，多段期望落地，命令测试开关也有了明确的位置。</p>
+          <p class="version"><b>v0.0.5</b><span>当前版本</span></p>
+          <p class="release-note">从 v0.0.2 到现在补了四块：命令能分组、能导出；界面标题栏重排对齐；下位机吐得快也不再丢数据；每次编译版本号与文件属性自动同步。</p>
           <a class="btn btn-ghost" href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">在 GitHub 看完整记录 ↗</a>
         </div>
 
         <ul class="changelog">
-          <li><strong>终端视图</strong><span>接收区从行视图换成 xterm.js：全屏程序不再糊成一片，ANSI 颜色与光标位置都对得上。</span></li>
-          <li><strong>日志搜索</strong><span>放大镜放在 byte 数右边，输入即定位、全部命中高亮；Enter / Shift+Enter 前后翻，Esc 收起；Hex 下自动置灰。</span></li>
-          <li><strong>{AND} 多段期望</strong><span>一条命令回一大段时，只写想确认的几段；顺序不限，运行时间内都出现过即通过，缺段会在日志里点名。</span></li>
-          <li><strong>命令测试开关</strong><span>挪到右栏命令列表下方，与 PING 开关右对齐；关掉时开关上方提示「命令测试已关闭，本轮只上下电」，一眼看清本轮只做上下电。</span></li>
-          <li><strong>构建脚本</strong><span>新增 <em>build.ps1</em>：从 main.go 读版本号，产出带版本号的 exe；同时修掉「编出的 exe 只弹 build tags 提示」的问题。</span></li>
+          <li><strong>RX 标题栏对齐（v0.0.5）</strong><span>「标记」开关、Text/Plot 分段与清空按钮同一组右对齐、竖直居中；小号开关圆点不再溢出轨道。</span></li>
+          <li><strong>AUTO CMD 标题栏重做（v0.0.5）</strong><span>集合下拉带 <em>+</em> / <em>−</em> 方形按钮；新增/删除/导入/导出排成四等分；新建集合的「创建 / 取消」就地报错，Esc 收起。</span></li>
+          <li><strong>高速输出不再丢数据（v0.0.4）</strong><span>接收端不再用展开运算符压入整帧字节，改为逐字节追加并合并事件；设备狂吐时界面不会「停止接受」。</span></li>
+          <li><strong>命令集合与快捷输入（v0.0.3）</strong><span>AUTO CMD 支持多套命令集合、导出时可指定路径；命令里能写 <em>{CTRL+C}</em>、<em>{SHIFT+TAB}</em> 等组合键，TX 面板给出快捷按钮。</span></li>
+          <li><strong>构建与版本号</strong><span>每次编译自动升版本并重建版本资源：exe 文件名与文件属性都由 main.go 的 const Version 决定，不再手动同步。</span></li>
         </ul>
       </div>
     </div>
@@ -426,7 +426,7 @@
 
 <footer>
   <div class="wrap">
-    <span>SerialMateX · v0.0.2</span>
+    <span>SerialMateX · v0.0.5</span>
     <span>基于 <a href="https://github.com/TheWinds071/serial-mate" target="_blank" rel="noopener">TheWinds071/serial-mate</a> 二次开发</span>
     <span class="sep"></span>
     <a href="https://github.com/peidzzz/AutoDebugSystem" target="_blank" rel="noopener">仓库</a>
