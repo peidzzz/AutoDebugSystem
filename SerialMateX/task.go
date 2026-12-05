@@ -57,8 +57,7 @@ type taskEngine struct {
 	rt        TaskRuntime
 	stopCh    chan struct{}
 	decision  chan string     // 异常暂停时的决定："end" 结束任务 / "skip" 跳过本轮
-	vt        vtText     // 接收字节 → 屏幕文本（去控制序列、按列退格），RX 匹配用
-	strip     vtStripper // 同一套状态机的纯文本版：写日志用，状态跨 chunk 保存
+	rx        rxChan          // 默认接收上下文（单设备 / 旧路径与测试用）
 	curVal    float64
 	hasCurr   bool
 	csvCnt    int
@@ -271,8 +270,7 @@ func (t *taskEngine) reset(cfg TaskConfig) {
 		CountdownTo: "powerOff",
 		Current:     "",
 	}
-	t.vt.Reset()
-	t.strip.Reset()
+	t.rx.clear()
 	t.curVal = 0
 	t.hasCurr = false
 	t.csvCnt = 0
@@ -315,10 +313,7 @@ func (t *taskEngine) sleep(d time.Duration) bool {
 
 // clearRx 清空接收缓冲：RX 只认“开始等待之后”到达的数据。
 func (t *taskEngine) clearRx() {
-	t.mu.Lock()
-	t.vt.Reset()
-	t.strip.Reset()
-	t.mu.Unlock()
+	t.rx.clear()
 }
 
 // startDeadlineTicker 在运行窗口内持续刷新“N 秒后掉电”，
@@ -380,10 +375,13 @@ func (t *taskEngine) countdown(until time.Time, phase, to string) bool {
 
 // waitForMatch 在 until 之前等待 RX 数据里出现 needle（needle 为空视为立刻匹配）。
 func (t *taskEngine) waitForMatch(needle string, until time.Time) bool {
+	return t.waitForMatchOn(&t.rx, needle, until)
+}
+
+// waitForMatchOn 在指定设备的接收上下文里等待 needle。
+func (t *taskEngine) waitForMatchOn(rx *rxChan, needle string, until time.Time) bool {
 	for {
-		t.mu.Lock()
-		buf := t.vt.String()
-		t.mu.Unlock()
+		buf := rx.text()
 		if needle == "" || strings.Contains(buf, needle) {
 			return true
 		}
@@ -401,11 +399,14 @@ func (t *taskEngine) waitForMatch(needle string, until time.Time) bool {
 // 早出现的段落挤出窗口，若每次都重新过滤就会误报缺失。
 // 返回的 missing 只含"从未出现过"的段；任务被停止时返回 false, nil。
 func (t *taskEngine) waitForMatchAll(parts []string, until time.Time) (bool, []string) {
+	return t.waitForMatchAllOn(&t.rx, parts, until)
+}
+
+// waitForMatchAllOn 在指定设备的接收上下文里等待多段期望。
+func (t *taskEngine) waitForMatchAllOn(rx *rxChan, parts []string, until time.Time) (bool, []string) {
 	seen := make([]bool, len(parts))
 	for {
-		t.mu.Lock()
-		buf := t.vt.String()
-		t.mu.Unlock()
+		buf := rx.text()
 		all := true
 		for i, part := range parts {
 			if seen[i] {
@@ -446,17 +447,25 @@ func quoteMissingParts(parts []string) string {
 
 // feed 由读串口线程调用，喂入被测设备数据（同时用于 RX 匹配、日志、电流解析）。
 func (t *taskEngine) feed(data []byte) {
+	t.feedOn(&t.rx, data)
+}
+
+// feedOn 把数据喂进指定设备的接收上下文；日志与电流解析仍走引擎的全局状态。
+func (t *taskEngine) feedOn(rx *rxChan, data []byte) {
 	t.mu.Lock()
 	if !t.rt.Running {
 		t.mu.Unlock()
 		return
 	}
+	t.mu.Unlock()
+
 	// RX 匹配用「屏幕文本」：控制序列已被吞掉、退格按列走，
 	// 所以 grep --color 包在目标词两端的转义不会破坏匹配。
-	t.vt.Write(data)
 	// 日志与电流解析共用同一份「去掉控制序列」的文本：串口分片会把 ESC 序列劈开，
-	// 所以清洗状态必须保存在引擎里（vtStripper），不能按块各自清一遍。
-	plain := t.strip.Write(data)
+	// 所以清洗状态必须保存在 rxChan 里，不能按块各自清一遍。
+	plain := rx.feed(data)
+
+	t.mu.Lock()
 	t.rt.Current, t.curVal, t.hasCurr = parseCurrentChunk(plain, t.curVal, t.hasCurr)
 	logPath := t.logPath
 	t.mu.Unlock()
