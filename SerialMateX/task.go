@@ -584,6 +584,13 @@ func (t *taskEngine) csvAppend(path, value string) {
 	_ = f.Close()
 }
 
+// feedDevice 把某台设备去掉控制序列后的文本喂给任务引擎。
+// 多设备并行判定在任务 6 接入：这里先留接入点，避免设备层反向依赖任务实现。
+func (t *taskEngine) feedDevice(id, plain string) {
+	_ = id
+	_ = plain
+}
+
 // startCsvSampler 在“已上电”期间每 0.5 秒记录一次电流；返回停止函数。
 func (t *taskEngine) startCsvSampler(path string) func() {
 	done := make(chan struct{})

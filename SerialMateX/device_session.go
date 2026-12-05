@@ -1,0 +1,418 @@
+package main
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.bug.st/serial"
+)
+
+var (
+	errDeviceNotFound     = errors.New("设备不存在")
+	errDeviceNotConnected = errors.New("设备未连接")
+)
+
+// DeviceInfo 是 DEVICE 页要展示的一台设备的运行时信息。
+type DeviceInfo struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Kind        DeviceKind `json:"kind"`
+	Address     string     `json:"address"` // COM5 或 root@192.168.1.50:22
+	Connected   bool       `json:"connected"`
+	Connecting  bool       `json:"connecting"`
+	BufferBytes int        `json:"bufferBytes"`
+	Active      bool       `json:"active"` // 是否参与当前运行中的任务
+}
+
+// openDeviceTransport 打开一台设备的字节流。串口直接返回 serial.Port；
+// SSH 在 task 5 里换成常驻 shell（同样是 io.ReadWriteCloser）。
+// 定义成变量是为了单元测试能塞进 net.Pipe。
+var openDeviceTransport = func(cfg DeviceConfig) (io.ReadWriteCloser, error) {
+	if cfg.Kind == DeviceSSH {
+		return nil, errors.New("SSH 连接尚未实现")
+	}
+	port, err := serial.Open(cfg.Port, buildSerialMode(cfg.BaudRate, cfg.DataBits, cfg.StopBits, cfg.Parity))
+	if err != nil {
+		return nil, err
+	}
+	_ = port.SetDTR(true)
+	_ = port.SetRTS(true)
+	return port, nil
+}
+
+// deviceSession 是一台被测设备的连接与接收状态。
+// 它与 App.serialPort 完全独立：SERIAL 页那条连接保持原样，设备页的每台设备各有一条。
+type deviceSession struct {
+	cfg DeviceConfig
+
+	mu         sync.Mutex
+	rwc        io.ReadWriteCloser
+	connected  bool
+	connecting bool
+	closing    bool // 用户主动断开：读循环收到错误时不要当成故障
+	lastErr    string
+
+	ring *rxRing
+	rx   rxChan
+
+	idx int // 在 App.devices 里的下标，事件里用它标识设备
+}
+
+func newDeviceSession(cfg DeviceConfig, idx int) *deviceSession {
+	return &deviceSession{cfg: cfg, ring: newRxRing(rxRingCapacity), idx: idx}
+}
+
+// id 返回稳定的设备 ID。
+func (s *deviceSession) id() string { return s.cfg.ID }
+
+// info 生成界面需要的快照。
+func (s *deviceSession) info() DeviceInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return DeviceInfo{
+		ID:          s.cfg.ID,
+		Name:        s.cfg.Name,
+		Kind:        s.cfg.Kind,
+		Address:     deviceAddress(s.cfg),
+		Connected:   s.connected,
+		Connecting:  s.connecting,
+		BufferBytes: s.ring.Len(),
+		Active:      s.connected,
+	}
+}
+
+// deviceAddress 把连接参数写成一行地址，DEVICE 卡片上直接显示。
+func deviceAddress(cfg DeviceConfig) string {
+	if cfg.Kind == DeviceSSH {
+		return fmt.Sprintf("%s@%s:%d", cfg.User, cfg.Host, cfg.SSHPort)
+	}
+	return cfg.Port
+}
+
+// sameDeviceConn 判断两份配置的连接参数是否一致：只改名字 / 顺序不需要重连。
+func sameDeviceConn(a, b DeviceConfig) bool {
+	return a.Kind == b.Kind &&
+		a.Port == b.Port &&
+		a.BaudRate == b.BaudRate &&
+		a.DataBits == b.DataBits &&
+		a.StopBits == b.StopBits &&
+		a.Parity == b.Parity &&
+		a.Host == b.Host &&
+		a.SSHPort == b.SSHPort &&
+		a.User == b.User &&
+		a.Password == b.Password
+}
+
+// syncDeviceSessions 按 devices.ini 重建/更新会话列表：
+// 保留同一 ID 的已有会话（连接不断），关掉被删掉的设备，补上新设备。
+func (a *App) syncDeviceSessions() {
+	cfgs := a.GetDeviceConfigs()
+
+	a.devMu.Lock()
+	defer a.devMu.Unlock()
+
+	existing := make(map[string]*deviceSession, len(a.devices))
+	for _, s := range a.devices {
+		existing[s.id()] = s
+	}
+
+	next := make([]*deviceSession, 0, len(cfgs))
+	for _, cfg := range cfgs {
+		s, ok := existing[cfg.ID]
+		if !ok {
+			s = newDeviceSession(cfg, 0)
+		} else {
+			s.mu.Lock()
+			if !sameDeviceConn(s.cfg, cfg) {
+				// 连接参数变了：断开旧连接，等用户重新连（缓冲保留，避免误清历史）
+				if s.connected || s.connecting {
+					s.closing = true
+					if s.rwc != nil {
+						_ = s.rwc.Close()
+					}
+					s.connected = false
+					s.connecting = false
+					s.rwc = nil
+				}
+			}
+			s.cfg = cfg
+			s.mu.Unlock()
+		}
+		s.idx = len(next)
+		next = append(next, s)
+	}
+
+	// 被删掉的设备：断开并移出列表
+	kept := make(map[*deviceSession]bool, len(next))
+	for _, s := range next {
+		kept[s] = true
+	}
+	for _, s := range a.devices {
+		if !kept[s] {
+			s.mu.Lock()
+			s.closing = true
+			if s.rwc != nil {
+				_ = s.rwc.Close()
+			}
+			s.connected, s.connecting, s.rwc = false, false, nil
+			s.mu.Unlock()
+		}
+	}
+
+	a.devices = next
+	if a.selectedDevice != "" {
+		found := false
+		for _, s := range next {
+			if s.id() == a.selectedDevice {
+				found = true
+				break
+			}
+		}
+		if !found {
+			a.selectedDevice = ""
+		}
+	}
+}
+
+// findDevice 按 ID 找会话；调用方需保证 a.devMu 已经加锁或传入副本。
+func (a *App) findDevice(id string) *deviceSession {
+	for _, s := range a.devices {
+		if s.id() == id {
+			return s
+		}
+	}
+	return nil
+}
+
+// DeviceConnect 连接一台设备。返回 "Success" 或 "Error: ..."，与 OpenSerial 保持一致。
+func (a *App) DeviceConnect(id string) string {
+	a.devMu.Lock()
+	s := a.findDevice(id)
+	a.devMu.Unlock()
+	if s == nil {
+		return "Error: " + errDeviceNotFound.Error()
+	}
+
+	s.mu.Lock()
+	if s.connected {
+		s.mu.Unlock()
+		return "Already connected"
+	}
+	if s.connecting {
+		s.mu.Unlock()
+		return "Error: 设备正在连接"
+	}
+	s.connecting = true
+	s.lastErr = ""
+	cfg := s.cfg
+	s.mu.Unlock()
+
+	go a.deviceOpenAsync(s, cfg)
+	return "Connecting"
+}
+
+// deviceOpenAsync 异步打开设备：SSH 登录可能几百毫秒，不能阻塞界面线程。
+func (a *App) deviceOpenAsync(s *deviceSession, cfg DeviceConfig) {
+	rwc, err := openDeviceTransport(cfg)
+
+	s.mu.Lock()
+	s.connecting = false
+	if err != nil {
+		s.lastErr = err.Error()
+		s.mu.Unlock()
+		a.emitDeviceState(s, false, err.Error())
+		return
+	}
+	// 打开期间用户可能已经点了断开 / 设备被删除
+	if s.closing {
+		s.mu.Unlock()
+		_ = rwc.Close()
+		return
+	}
+	s.rwc = rwc
+	s.connected = true
+	s.ring.Reset()
+	s.rx.clear()
+	s.mu.Unlock()
+
+	a.emitDeviceState(s, true, "")
+	go a.deviceReadLoop(s)
+}
+
+// deviceReadLoop 持续读取设备输出：写环形缓冲、喂 RX 上下文、推事件、交给任务引擎。
+func (a *App) deviceReadLoop(s *deviceSession) {
+	buf := make([]byte, 4096)
+	for {
+		s.mu.Lock()
+		rwc := s.rwc
+		s.mu.Unlock()
+		if rwc == nil {
+			return
+		}
+
+		n, err := rwc.Read(buf)
+		if n > 0 {
+			a.deviceData(s, buf[:n])
+		}
+		if err != nil {
+			s.mu.Lock()
+			graceful := s.closing
+			s.connected = false
+			s.rwc = nil
+			if !graceful {
+				s.lastErr = err.Error()
+			}
+			s.mu.Unlock()
+
+			if !graceful && !errors.Is(err, io.EOF) {
+				a.emitDeviceState(s, false, "设备连接断开: "+err.Error())
+			} else {
+				a.emitDeviceState(s, false, "")
+			}
+			return
+		}
+	}
+}
+
+// deviceData 处理一批设备输出。plain 是去掉控制序列后的文本，供任务判定与日志使用。
+func (a *App) deviceData(s *deviceSession, data []byte) {
+	s.mu.Lock()
+	s.ring.Write(data)
+	s.mu.Unlock()
+
+	plain := s.rx.feed(data)
+
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "device-data", map[string]interface{}{
+			"index": s.idx,
+			"id":    s.id(),
+			"data":  data, // Wails 会把 []byte 编成 base64 字符串
+		})
+	}
+
+	a.task.feedDevice(s.id(), plain)
+}
+
+// DeviceDisconnect 断开一台设备。
+func (a *App) DeviceDisconnect(id string) string {
+	a.devMu.Lock()
+	s := a.findDevice(id)
+	a.devMu.Unlock()
+	if s == nil {
+		return "Error: " + errDeviceNotFound.Error()
+	}
+
+	s.mu.Lock()
+	s.closing = true
+	rwc := s.rwc
+	s.rwc = nil
+	s.connected = false
+	s.connecting = false
+	s.mu.Unlock()
+
+	if rwc != nil {
+		_ = rwc.Close()
+	}
+	a.emitDeviceState(s, false, "")
+	return "Success"
+}
+
+// DeviceSelect 选中一台设备，之后 RX MONITOR 显示它的输出。
+func (a *App) DeviceSelect(id string) string {
+	a.devMu.Lock()
+	defer a.devMu.Unlock()
+	if id != "" && a.findDevice(id) == nil {
+		return "Error: " + errDeviceNotFound.Error()
+	}
+	a.selectedDevice = id
+	return "Success"
+}
+
+// GetSelectedDevice 返回当前选中的设备 ID（空串表示未选）。
+func (a *App) GetSelectedDevice() string {
+	a.devMu.Lock()
+	defer a.devMu.Unlock()
+	return a.selectedDevice
+}
+
+// GetDevices 返回设备运行时列表。
+func (a *App) GetDevices() []DeviceInfo {
+	a.devMu.Lock()
+	sessions := make([]*deviceSession, len(a.devices))
+	copy(sessions, a.devices)
+	a.devMu.Unlock()
+
+	out := make([]DeviceInfo, 0, len(sessions))
+	for _, s := range sessions {
+		out = append(out, s.info())
+	}
+	return out
+}
+
+// GetDeviceBuffer 返回一台设备 8 MiB 缓冲区的快照，Base64 编码
+// （原始字节可能不是合法 UTF-8，用字符串直接传会丢字节）。
+func (a *App) GetDeviceBuffer(id string) string {
+	a.devMu.Lock()
+	s := a.findDevice(id)
+	a.devMu.Unlock()
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return base64.StdEncoding.EncodeToString(s.ring.Bytes())
+}
+
+// ClearDeviceBuffer 清空一台设备的接收缓冲与 RX 上下文。
+func (a *App) ClearDeviceBuffer(id string) bool {
+	a.devMu.Lock()
+	s := a.findDevice(id)
+	a.devMu.Unlock()
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	s.ring.Reset()
+	s.mu.Unlock()
+	s.rx.clear()
+	return true
+}
+
+// DeviceSend 向一台设备写数据（手动输入 / 任务的 TX 都走这里）。
+func (a *App) DeviceSend(id, text string) string {
+	a.devMu.Lock()
+	s := a.findDevice(id)
+	a.devMu.Unlock()
+	if s == nil {
+		return "Error: " + errDeviceNotFound.Error()
+	}
+
+	s.mu.Lock()
+	rwc := s.rwc
+	connected := s.connected
+	s.mu.Unlock()
+	if !connected || rwc == nil {
+		return "Error: " + errDeviceNotConnected.Error()
+	}
+	if _, err := rwc.Write([]byte(text)); err != nil {
+		return fmt.Sprintf("Error: %v", err)
+	}
+	return "Success"
+}
+
+// emitDeviceState 把连接状态变化推给界面。
+func (a *App) emitDeviceState(s *deviceSession, connected bool, errMsg string) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "device-state", map[string]interface{}{
+		"index":     s.idx,
+		"id":        s.id(),
+		"connected": connected,
+		"error":     errMsg,
+	})
+}

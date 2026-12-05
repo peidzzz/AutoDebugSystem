@@ -36,6 +36,11 @@ type App struct {
 	isConnected  bool
 	readStopChan chan struct{}
 
+	// 设备页：每台被测设备一条独立连接（串口或 SSH），与上面的 SERIAL 连接互不影响
+	devMu        sync.Mutex
+	devices      []*deviceSession
+	selectedDevice string
+
 	// 串口资源
 	serialPort     serial.Port
 	serialPortName string
@@ -72,6 +77,8 @@ func (a *App) startup(ctx context.Context) {
 	a.ensurePwrDevFile()
 	a.ensureTaskCfgFile()
 	a.ensureAutoCmdFile()
+	ensureDevicesFile()
+	a.syncDeviceSessions()
 }
 
 // emitTaskTx 把任务刚发出的一条 TX 命令推给界面，RX MONITOR 据此另起一行高亮显示。

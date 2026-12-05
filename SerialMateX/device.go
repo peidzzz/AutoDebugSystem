@@ -291,8 +291,8 @@ func SaveDevices(devices []DeviceConfig) error {
 	return writeFileAtomic(path, sb.String())
 }
 
-// GetDevices 读取 devices.ini；文件不存在时按模板创建，返回空列表。
-func (a *App) GetDevices() []DeviceConfig {
+// GetDeviceConfigs 读取 devices.ini；文件不存在时按模板创建，返回空列表。
+func (a *App) GetDeviceConfigs() []DeviceConfig {
 	ensureDevicesFile()
 	path, err := DevicesPath()
 	if err != nil {
@@ -308,9 +308,13 @@ func (a *App) GetDevices() []DeviceConfig {
 	return devices
 }
 
-// SaveDevices 是界面调用的保存入口（方法名带 App 前缀避免与包级函数冲突）。
+// SaveDevices 是界面调用的保存入口：落盘后立即刷新运行时会话列表。
 func (a *App) SaveDevices(devices []DeviceConfig) error {
-	return SaveDevices(devices)
+	if err := SaveDevices(devices); err != nil {
+		return err
+	}
+	a.syncDeviceSessions()
+	return nil
 }
 
 // GetDevicesPath 返回配置文件路径，方便界面提示用户去哪里编辑。
