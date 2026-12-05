@@ -604,6 +604,7 @@ const autoCmdNewSetOpen = ref(false);
 const autoCmdNewSetName = ref('');
 const autoCmdNewSetRef = ref<HTMLInputElement | null>(null);
 const autoCmdSetDeleteAsk = ref(false);
+const autoCmdSetErr = ref('');
 type AutoCmdType = 'TX' | 'RX';
 interface AutoCmdModel { type: AutoCmdType; number: number; text: string; hex: boolean; enter: boolean; }
 // hex / enter 缺省为 false / true：只对 TX 有意义（RX 是文本包含匹配，两个开关会回落默认值），
@@ -806,7 +807,20 @@ const switchAutoCmdSet = async () => {
 const openAutoCmdNewSet = () => {
   autoCmdNewSetOpen.value = true;
   autoCmdNewSetName.value = '';
+  autoCmdSetErr.value = '';
   nextTick(() => autoCmdNewSetRef.value?.focus());
+};
+
+const closeAutoCmdNewSet = () => {
+  autoCmdNewSetOpen.value = false;
+  autoCmdNewSetName.value = '';
+  autoCmdSetErr.value = '';
+};
+
+// 标题栏那个 + / × 按钮：开着的再点一下就收起
+const toggleAutoCmdNewSet = () => {
+  if (autoCmdNewSetOpen.value) closeAutoCmdNewSet();
+  else openAutoCmdNewSet();
 };
 
 // 新建集合并立即切过去：默认集合仍是 auto_cmd.txt，新集合存在 auto_cmds\<名字>.txt
@@ -815,12 +829,12 @@ const confirmCreateAutoCmdSet = async () => {
   if (!name) return;
   try {
     await CreateAutoCmdSet(name);
-    autoCmdNewSetOpen.value = false;
-    autoCmdNewSetName.value = '';
+    closeAutoCmdNewSet();
     autoCmdSelected.value = -1;
     await loadAutoCmds();
   } catch (e) {
-    showModal('新建命令集合失败', String(e), 'error');
+    // 就地提示（重名、非法字符等），不弹窗打断输入
+    autoCmdSetErr.value = String(e).replace(/^Error:\s*/, '');
   }
 };
 
@@ -2961,14 +2975,14 @@ const writeNote = (text: string, color = 32) => {
             </div>
             <span v-if="isConnected && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
           </div>
-          <div class="bar-group">
+          <div class="bar-group bar-group--end">
             <div class="seg seg--xs">
               <button @click="showChart = false" :class="{ 'is-on': !showChart }">Text</button>
               <button disabled title="暂未开放" :class="{ 'is-on': showChart }">Plot</button>
             </div>
             <button
               @click="showNotes = !showNotes"
-              class="switch switch--mini"
+              class="switch switch--mini note-switch"
               :class="{ 'is-on': showNotes }"
               :title="showNotes ? '隐藏 TX / 命中 / 使能标记行' : '显示 TX / 命中 / 使能标记行'"
             >
@@ -3063,36 +3077,48 @@ const writeNote = (text: string, color = 32) => {
             <select v-model="autoCmdSetName"
                     class="set-select mono"
                     :disabled="taskLocked || autoCmdSets.length === 0"
-                    title="切换命令集合（每套命令存一个文件）"
+                    :title="`命令集合：${autoCmdSetName}（切换后整份列表替换，当前集合会被记住）`"
                     @change="switchAutoCmdSet">
               <option v-for="s in autoCmdSets" :key="s.name" :value="s.name">{{ s.name }}</option>
             </select>
-            <button @click="openAutoCmdNewSet"
+            <button type="button"
+                    class="cmd-set-btn"
+                    :class="{ 'is-on': autoCmdNewSetOpen }"
                     :disabled="taskLocked"
-                    class="btn btn-xs btn-ghost"
-                    title="新建一套命令集合">+</button>
+                    :title="autoCmdNewSetOpen ? '收起新建' : '新建一套命令集合'"
+                    @click="toggleAutoCmdNewSet">
+              <svg v-if="!autoCmdNewSetOpen" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
             <button v-if="canDeleteAutoCmdSet"
-                    @click="autoCmdSetDeleteAsk = true"
+                    type="button"
+                    class="cmd-set-btn cmd-set-btn--danger"
                     :disabled="taskLocked"
-                    class="btn btn-xs btn-ghost"
-                    title="删除当前这套命令集合">−</button>
+                    title="删除当前这套命令集合"
+                    @click="autoCmdSetDeleteAsk = true">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+            </button>
           </div>
         </div>
 
-        <!-- 新建集合：名字直接当文件名，非法字符后端会拒绝 -->
+        <!-- 新建集合：名字直接当文件名，非法字符后端会拒绝；错误就地显示，不弹窗打断 -->
         <div v-if="autoCmdNewSetOpen" class="cmd-set-new">
-          <input ref="autoCmdNewSetRef"
-                 v-model="autoCmdNewSetName"
-                 class="field mono"
-                 maxlength="32"
-                 placeholder="集合名，如 板卡A"
-                 title="最多 32 个字符，不能包含 \ / : * ? &quot; < > |"
-                 @keydown.enter.prevent="confirmCreateAutoCmdSet"
-                 @keydown.esc.prevent="autoCmdNewSetOpen = false" />
-          <button @click="confirmCreateAutoCmdSet"
-                  :disabled="!autoCmdNewSetName.trim()"
-                  class="btn btn-xs btn-primary">建</button>
-          <button @click="autoCmdNewSetOpen = false" class="btn btn-xs">取消</button>
+          <div class="cmd-set-new-row">
+            <input ref="autoCmdNewSetRef"
+                   v-model="autoCmdNewSetName"
+                   class="field mono"
+                   maxlength="32"
+                   placeholder="新集合名，如 板卡A"
+                   title="最多 32 个字符，不能包含 \ / : * ? &quot; < > |"
+                   @keydown.enter.prevent="confirmCreateAutoCmdSet"
+                   @keydown.esc.prevent="closeAutoCmdNewSet"
+                   @input="autoCmdSetErr = ''" />
+            <button @click="confirmCreateAutoCmdSet"
+                    :disabled="!autoCmdNewSetName.trim()"
+                    class="btn btn-xs btn-primary">创建</button>
+            <button @click="closeAutoCmdNewSet" class="btn btn-xs btn-ghost">取消</button>
+          </div>
+          <p v-if="autoCmdSetErr" class="cmd-set-err">{{ autoCmdSetErr }}</p>
         </div>
 
         <div class="cmd-actions">
@@ -4277,8 +4303,10 @@ const writeNote = (text: string, color = 32) => {
 }
 .switch:hover:not(:disabled) { background: var(--hover); }
 /* RX 标题栏里的缩小版：只用来开关会话标记行 */
-.switch--mini { height: 20px; padding: 0 5px 0 2px; gap: 5px; }
-.switch--mini .switch-knob { width: 22px; height: 13px; }
+/* RX 标题栏里的缩小版：只用来开关会话标记行。高度与左侧 Text/Plot 一致，圆点始终留在轨道内。 */
+.switch--mini { height: 24px; padding: 0 7px 0 3px; gap: 6px; }
+.switch--mini .switch-knob { width: 24px; height: 14px; border-radius: 7px; }
+.switch--mini .switch-knob::after { width: 10px; height: 10px; }
 .switch--mini .switch-text { font-size: 10px; letter-spacing: 0.04em; }
 .switch-knob {
   position: relative;
@@ -4306,6 +4334,8 @@ const writeNote = (text: string, color = 32) => {
   border-color: transparent;
 }
 .switch.is-on .switch-knob::after { transform: translateX(11px); }
+/* 缩小版轨道更窄：滑到右端时也要留 1px 边距（24 内宽 22 - 圆点 10 - 左右各 1 = 10） */
+.switch--mini.is-on .switch-knob::after { transform: translateX(10px); }
 .switch-text { font-size: 10.5px; font-weight: 600; color: var(--text-sub); }
 .switch.is-on .switch-text { color: var(--col-primary); }
 .switch:disabled { cursor: not-allowed; opacity: 0.5; }
@@ -4538,34 +4568,64 @@ const writeNote = (text: string, color = 32) => {
 /* ---------------- 右栏 AUTO CMD ---------------- */
 .cmd-head {
   flex: none;
-  padding: 6px 8px 6px 14px;
+  padding: 7px 8px 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   border-bottom: 1px solid var(--line);
 }
-.cmd-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.cmd-head-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.cmd-set-wrap { display: flex; align-items: center; gap: 2px; min-width: 0; justify-content: flex-end; }
-/* 集合下拉：宽度随右栏自适应，名字过长时省略 */
+.cmd-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.cmd-head-title { display: flex; align-items: center; gap: 6px; flex: none; }
+.cmd-set-wrap { display: flex; align-items: center; gap: 3px; min-width: 0; flex: 1; justify-content: flex-end; }
+/* 集合下拉：宽度随右栏自适应，名字过长时省略；右侧箭头用背景图，避免原生下拉在窄宽度下顶出边框 */
 .set-select {
   min-width: 0;
-  max-width: 118px;
+  flex: 1 1 auto;
+  max-width: 110px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 17px 0 7px;
   border-radius: 6px;
   border: 1px solid var(--line);
-  background: var(--field);
+  background-color: var(--field);
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 5px center;
   color: var(--text-main);
   font-size: 11px;
+  text-overflow: ellipsis;
+  appearance: none;
   outline: none;
   cursor: pointer;
 }
-.set-select:hover { border-color: var(--line-2); }
+.set-select:hover:not(:disabled) { border-color: var(--line-2); }
 .set-select:disabled { opacity: 0.55; cursor: not-allowed; }
-.cmd-set-new { display: flex; align-items: center; gap: 4px; }
-.cmd-set-new .field { flex: 1; min-width: 0; height: 24px; font-size: 11.5px; line-height: 22px; }
-.cmd-actions { display: flex; align-items: center; gap: 2px; justify-content: flex-end; }
+/* 集合行右侧的 + / −：和下拉同高，图标居中，不再出现「新建只显示出一个建字」的挤压 */
+.cmd-set-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text-sub);
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.cmd-set-btn:hover:not(:disabled) { color: var(--text-main); border-color: var(--line-2); background: var(--hover); }
+.cmd-set-btn:active:not(:disabled) { transform: translateY(1px); }
+.cmd-set-btn.is-on { color: var(--col-primary); border-color: var(--col-primary); }
+.cmd-set-btn--danger:hover:not(:disabled) { color: var(--col-error); border-color: var(--col-error); }
+.cmd-set-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.cmd-set-new { display: flex; flex-direction: column; gap: 4px; }
+.cmd-set-new-row { display: flex; align-items: center; gap: 4px; }
+.cmd-set-new-row .field { flex: 1; min-width: 0; height: 24px; font-size: 11.5px; line-height: 22px; }
+.cmd-set-new-row .btn { flex: none; }
+.cmd-set-err { margin: 0; padding-left: 2px; font-size: 10.5px; line-height: 1.35; color: var(--col-error); }
+/* 四个操作按钮等宽铺满：窄栏里也不会把「新增」挤成半个字 */
+.cmd-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.cmd-actions > .btn { min-width: 0; padding: 0 2px; white-space: nowrap; }
 .cmd-list {
   flex: 1;
   min-height: 0;
