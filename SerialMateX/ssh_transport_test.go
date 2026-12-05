@@ -106,40 +106,51 @@ func serveTestSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	}
 }
 
-// readSSHUntil 在超时内持续读，直到累计内容包含 want。
-func readSSHUntil(t *testing.T, r io.Reader, want string) string {
-	t.Helper()
-	type chunk struct {
-		err error
-		b   []byte
-	}
-	ch := make(chan chunk, 1)
+// sshPump 用一个常驻 goroutine 把连接上的字节灌进 channel。
+// 整条测试只建一次：每次读都新建 goroutine 的话，上一个 goroutine 会把
+// 下一段输出抢走（ch 缓冲里握着），后面的断言就只看到空字符串。
+type sshPump struct {
+	ch chan sshChunk
+	sb strings.Builder
+}
+
+type sshChunk struct {
+	err error
+	b   []byte
+}
+
+func newSSHPump(r io.Reader) *sshPump {
+	p := &sshPump{ch: make(chan sshChunk, 64)}
 	go func() {
 		buf := make([]byte, 256)
 		for {
 			n, err := r.Read(buf)
 			cp := make([]byte, n)
 			copy(cp, buf[:n])
-			ch <- chunk{err: err, b: cp}
+			p.ch <- sshChunk{err: err, b: cp}
 			if err != nil {
 				return
 			}
 		}
 	}()
+	return p
+}
 
-	var sb strings.Builder
+// until 在超时内持续收集，直到累计内容包含 want。
+func (p *sshPump) until(t *testing.T, want string) string {
+	t.Helper()
 	for {
-		if strings.Contains(sb.String(), want) {
-			return sb.String()
+		if strings.Contains(p.sb.String(), want) {
+			return p.sb.String()
 		}
 		select {
-		case c := <-ch:
-			sb.Write(c.b)
+		case c := <-p.ch:
+			p.sb.Write(c.b)
 			if c.err != nil {
-				t.Fatalf("读 SSH 输出失败: %v（已收到 %q）", c.err, sb.String())
+				t.Fatalf("读 SSH 输出失败: %v（已收到 %q）", c.err, p.sb.String())
 			}
 		case <-time.After(3 * time.Second):
-			t.Fatalf("等待 %q 超时，已收到 %q", want, sb.String())
+			t.Fatalf("等待 %q 超时，已收到 %q", want, p.sb.String())
 		}
 	}
 }
@@ -156,11 +167,17 @@ func TestSSHTransportReadWrite(t *testing.T) {
 	}
 	defer tr.Close()
 
-	readSSHUntil(t, tr, "READY")
+	pump := newSSHPump(tr)
+	pump.until(t, "READY")
 	if _, err := tr.Write([]byte("uname -a\r")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	readSSHUntil(t, tr, "echo:uname -a")
+	// 服务端按“每次 Read 回显一段”实现，初始化脚本和这条命令可能落进同一次 Read，
+// 所以只等命令正文出现即可（回显前缀由下一句断言覆盖）。
+	pump.until(t, "uname -a")
+	if !strings.Contains(pump.sb.String(), "echo:") {
+		t.Fatalf("服务端没有回显写入内容: %q", pump.sb.String())
+	}
 }
 
 // 密码错误要返回能看懂的中文错误，而不是一直挂着。

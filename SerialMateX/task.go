@@ -61,6 +61,8 @@ type taskEngine struct {
 	curVal    float64
 	hasCurr   bool
 	csvCnt    int
+	devLogsMu sync.Mutex
+	devLogs   map[string]*deviceLogWriter // 任务运行中各设备的日志（任务启动时登记）
 	logPath   string
 	csvPath   string
 }
@@ -77,8 +79,8 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	}
 	t.mu.Unlock()
 
-	if !a.isConnected || a.connType != TypeSerial {
-		return "请先在 SERIAL 页连接 COM 口"
+	if len(a.taskSessions()) == 0 {
+		return "没有已连接的设备，请先在 DEVICE 页连接"
 	}
 
 	cfg := a.GetTaskConfig()
@@ -112,8 +114,15 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	if strings.TrimSpace(device.Port) == "" {
 		return "设备 " + device.Name + " 没有配置 COM 端口"
 	}
-	if strings.EqualFold(device.Port, a.serialPortName) {
-		return "电源端口 " + device.Port + " 不能与 SERIAL 端口相同"
+	for _, cfgDev := range a.GetDeviceConfigs() {
+		if cfgDev.Kind == DeviceSerial && strings.EqualFold(cfgDev.Port, device.Port) {
+			return "电源端口 " + device.Port + " 不能与设备「" + cfgDev.Name + "」的串口相同"
+		}
+	}
+	// 旧路径（没配设备、直接用 SERIAL 页那条连接）保留原来的提示文案。
+	if a.isConnected && a.connType == TypeSerial && strings.TrimSpace(a.serialPortName) != "" &&
+		strings.EqualFold(a.serialPortName, device.Port) {
+		return "电源端口 " + device.Port + " 不能与 SERIAL 端口 " + a.serialPortName + " 相同"
 	}
 
 	// 上电 / 掉电先各编码一次：非法内容在启动时就报出来，而不是跑到一半才失败。
@@ -584,13 +593,6 @@ func (t *taskEngine) csvAppend(path, value string) {
 	_ = f.Close()
 }
 
-// feedDevice 把某台设备去掉控制序列后的文本喂给任务引擎。
-// 多设备并行判定在任务 6 接入：这里先留接入点，避免设备层反向依赖任务实现。
-func (t *taskEngine) feedDevice(id, plain string) {
-	_ = id
-	_ = plain
-}
-
 // startCsvSampler 在“已上电”期间每 0.5 秒记录一次电流；返回停止函数。
 func (t *taskEngine) startCsvSampler(path string) func() {
 	done := make(chan struct{})
@@ -641,400 +643,6 @@ func formatCurrent(v float64, has bool) string {
 	}
 	tenths := int(v*10 + 0.5)
 	return fmt.Sprintf("%02d.%d", tenths/10, tenths%10)
-}
-
-// runTask 是一轮轮测试的主循环。
-func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts TaskRunOptions) {
-	// 电源口在 StartTask 里打开，这里保证任务无论从哪条路径结束都会关闭它。
-	defer a.closePwrDevice()
-
-	t := &a.task
-	dir := taskLogDir()
-
-	logPath := ""
-	if cfg.SaveLog {
-		logPath = filepath.Join(dir, "DEBUGLOG_"+time.Now().Format("2006-01-02_15-04-05")+".log")
-		_ = os.MkdirAll(dir, 0o755)
-		appendFile(logPath, "")
-	}
-	csvPath := ""
-	// 当前版本“保存功耗”恒为关（界面已置灰），这里再兜一层，避免旧配置把 CSV 打开
-	if cfg.SavePower && savePowerEnabled {
-		csvPath = filepath.Join(dir, "CURRENT_"+time.Now().Format("2006-01-02_15-04-05")+".csv")
-		_ = os.MkdirAll(dir, 0o755)
-		appendFile(csvPath, "")
-	}
-
-	t.mu.Lock()
-	t.logPath, t.csvPath = logPath, csvPath
-	t.rt.LogPath, t.rt.CsvPath = logPath, csvPath
-	t.mu.Unlock()
-
-	aborted := false
-	// failMsg 记下真正的失败原因（上电/掉电/电源口写入），结束时优先显示它。
-	failMsg := ""
-	// endMsg 记下用户主动“结束任务”，排在 failMsg 之后、完成语之前显示。
-	endMsg := ""
-	var stopCsv func()
-
-	// 任务结束时的统计（轮数 / 命令 / PING 与失败明细），只由本 goroutine 读写。
-	stats := &taskStats{pingEnabled: cfg.PingEnable, cmdEnabled: cfg.CmdTest}
-
-	for round := 1; round <= cfg.RunCount; round++ {
-		stats.roundsTotal++
-		t.set(func(rt *TaskRuntime) {
-			rt.Round = round
-			rt.CmdIndex = -1
-			rt.CmdPhase = ""
-			rt.CmdCountdown = 0
-			rt.Phase = "running"
-			rt.Message = ""
-			rt.PingState = ""
-			rt.Countdown = cfg.WaitSeconds
-			rt.CountdownTo = "powerOff"
-		})
-		// 每轮开始丢掉上一轮残留的接收数据，避免用旧数据判断 RX
-		t.clearRx()
-
-		// 使能：只发一次，且必须在第一次上电之前（有些电源板要先收到使能才接受 ON/OFF）。
-		if round == 1 && strings.TrimSpace(device.PowerEnable) != "" {
-			if err := a.sendBytes(device.PowerEnable, device.PowerEnableHex, device.PowerEnableEnter); err != nil {
-				failMsg = "使能失败：" + err.Error()
-				stats.addFailure(round, "power", failMsg)
-				t.set(func(rt *TaskRuntime) { rt.Message = failMsg })
-				aborted = true
-				break
-			}
-			atEnable := time.Now().Format("15:04:05")
-			a.note(logPath, atEnable, "[PWR "+atEnable+"] 已发送使能命令")
-		}
-
-		// 上电：第一轮若“初始状态”为开，则不发 ON 命令，直接进入运行。
-		if round == 1 && cfg.InitialState {
-			t.set(func(rt *TaskRuntime) { rt.PowerOn = true })
-			t.appendTaskLog(logPath, taskLogBanner("第 "+strconv.Itoa(round)+" 次上电", device.Name))
-		} else if err := a.sendBytes(device.PowerOn, device.PowerOnHex, device.PowerOnEnter); err != nil {
-			failMsg = "上电失败：" + err.Error()
-			stats.addFailure(round, "power", failMsg)
-			t.set(func(rt *TaskRuntime) { rt.Message = failMsg })
-			aborted = true
-			break
-		} else {
-			t.set(func(rt *TaskRuntime) { rt.PowerOn = true })
-			t.appendTaskLog(logPath, taskLogBanner("第 "+strconv.Itoa(round)+" 次上电", device.Name))
-		}
-
-		if csvPath != "" {
-			stopCsv = t.startCsvSampler(csvPath)
-		}
-
-		// 运行时间窗口：命令跑完也继续等满，时间到才掉电。
-		deadline := time.Now().Add(time.Duration(cfg.WaitSeconds) * time.Second)
-		// 命令执行期间也要实时显示“N 秒后掉电”，所以起一个独立的倒计时刷新
-		stopTick := t.startDeadlineTicker(deadline)
-		// 命令测试关掉时本轮只有上下电：不发送、不等待 AUTO CMD，complete 恒为 true
-		complete, failReason := true, ""
-		if cfg.CmdTest {
-			complete, failReason = a.runCommands(cmds, deadline)
-		}
-		stopTick()
-
-		// 命令没跑完时先留一行 [CMD]，写清第几轮、卡在第几条命令；
-		// 否则「正常次数比总轮次少 1」在没开异常暂停时完全没有痕迹。
-		if cfg.CmdTest && !complete && logPath != "" {
-			t.appendMarkedLog(logPath, cmdLogLine(time.Now().Format("15:04:05"), round, failReason))
-		}
-		if cfg.CmdTest && len(cmds) > 0 {
-			stats.cmdsTotal++
-			if complete {
-				stats.cmdsNormal++
-			} else {
-				stats.addFailure(round, "cmd", failReason)
-			}
-		}
-
-		if !t.countdown(deadline, "running", "powerOff") {
-			t.set(func(rt *TaskRuntime) { rt.PowerOn = false })
-			_ = a.sendBytes(device.PowerOff, device.PowerOffHex, device.PowerOffEnter)
-			aborted = true
-			break
-		}
-
-		// PING 检测：命令跑完并且运行时间到时才做（掉电之前，设备还在上电状态）。
-		// 是否执行只看 PingEnable —— 没开日志、没开异常暂停时也必须检测，
-		// 否则这几轮的「正常次数」就等于 PING 通过次数，跳过检测会让计数失真。
-		pingFailed := false
-		pingRecv := 0
-		if cfg.PingEnable && complete && !t.stopped() {
-			var pingErr error
-			pingRecv, pingErr = a.runPingCheck(cfg.PingIP)
-			// 用户正好在 PING 期间点了停止：这一轮同样要进统计，并且按失败算。
-			// （以前这里整段被跳过，于是该轮被算成「正常 1」，总结里 PING 总数还是 0。）
-			cancelled := t.stopped()
-			passed := !cancelled && pingErr == nil && pingPassed(pingRecv)
-			pingFailed = !passed
-
-			stats.pingsTotal++
-			switch {
-			case passed:
-				stats.pingsNormal++
-			case cancelled:
-				stats.addFailure(round, "ping", pingCancelDetail(cfg.PingIP))
-			case pingErr != nil:
-				stats.addFailure(round, "ping", pingFailDetailErr(cfg.PingIP, pingRecv, pingErr))
-			default:
-				stats.addFailure(round, "ping", pingFailDetail(cfg.PingIP, pingRecv))
-			}
-			if logPath != "" {
-				at := time.Now().Format("15:04:05")
-				switch {
-				case cancelled:
-					t.appendMarkedLog(logPath, pingCancelLine(at, cfg.PingIP))
-				case pingErr != nil:
-					t.appendMarkedLog(logPath, pingLogLineErr(at, cfg.PingIP, pingErr))
-				default:
-					t.appendMarkedLog(logPath, pingLogLine(at, cfg.PingIP, pingRecv, passed))
-				}
-			}
-			t.set(func(rt *TaskRuntime) {
-				if passed {
-					rt.PingState = "ok"
-				} else {
-					rt.PingState = "fail"
-				}
-			})
-		}
-
-		// 异常暂停：等界面给出决定。停止（stopCh）也按“结束任务”处理，
-		// 所以无论用户点结束、跳过还是停止，这个 goroutine 都不会被永久挂住。
-		endRequested := false
-		skipRound := false
-		if (!complete || pingFailed) && cfg.AbnormalPause && !t.stopped() {
-			if !complete {
-				t.set(func(rt *TaskRuntime) {
-					rt.Paused = true
-					rt.Phase = "paused"
-					rt.PausedReason = "abnormal"
-					rt.Message = "有命令未执行完，已暂停（电源保持）"
-				})
-			} else {
-				t.set(func(rt *TaskRuntime) {
-					rt.Paused = true
-					rt.Phase = "paused"
-					rt.PausedReason = "ping"
-					rt.Message = fmt.Sprintf("PING %s 未通过（回包 %d/%d），已暂停（电源保持）", cfg.PingIP, pingRecv, pingPacketCount)
-				})
-			}
-			var action string
-			select {
-			case action = <-t.decision:
-			case <-t.stopCh:
-				action = "end"
-			}
-			t.set(func(rt *TaskRuntime) {
-				rt.Paused = false
-				rt.PausedReason = ""
-				rt.Message = ""
-			})
-			if action == "end" {
-				// 掉电、写停止横幅，然后结束整个任务（不再跑下一轮）。
-				endRequested = true
-			}
-			// action == "skip" 落到下面的掉电 / 间隔流程，只是跳过 NormalCount++。
-			skipRound = action == "skip"
-		}
-
-		// 掉电。写不出去说明电源口已经不可用，再跑下一轮没有意义，直接中止。
-		offErr := a.sendBytes(device.PowerOff, device.PowerOffHex, device.PowerOffEnter)
-		t.set(func(rt *TaskRuntime) { rt.PowerOn = false })
-		if offErr != nil {
-			failMsg = "掉电失败：" + offErr.Error()
-			stats.addFailure(round, "power", failMsg)
-			t.set(func(rt *TaskRuntime) { rt.Message = failMsg })
-		}
-		if logPath != "" {
-			t.appendTaskLog(logPath, taskLogBanner("第 "+strconv.Itoa(round)+" 次测试停止", device.Name))
-		}
-		if stopCsv != nil {
-			stopCsv()
-			stopCsv = nil
-		}
-		if complete && !pingFailed && offErr == nil {
-			stats.roundsNormal++
-			t.set(func(rt *TaskRuntime) { rt.NormalCount++ })
-		}
-		if offErr != nil {
-			aborted = true
-			break
-		}
-		if endRequested {
-			aborted = true
-			endMsg = "已手动结束"
-			break
-		}
-		// 最后一轮被跳过：没有下一轮可跑，明确告诉用户任务是因为“跳过”而结束的。
-		if skipRound && round == cfg.RunCount {
-			endMsg = "已跳过最后一轮，任务结束"
-			break
-		}
-
-		if round == cfg.RunCount || t.stopped() {
-			if t.stopped() {
-				aborted = true
-			}
-			break
-		}
-
-		// 间隔时间：TASK STATUS 显示“N 秒后上电”。
-		if !t.countdown(time.Now().Add(time.Duration(cfg.DelaySeconds)*time.Second), "interval", "powerOn") {
-			aborted = true
-			break
-		}
-	}
-
-	if stopCsv != nil {
-		stopCsv()
-	}
-
-	msg := "任务完成"
-	if aborted {
-		msg = "任务已停止"
-	}
-	// 优先显示真正的失败原因（上电/掉电/电源口写入），其次是用户主动结束，最后才是完成语。
-	finalMsg := msg
-	switch {
-	case failMsg != "":
-		finalMsg = failMsg
-	case endMsg != "":
-		finalMsg = endMsg
-	}
-	// 统计块写在最后：日志是用户唯一的复盘入口，不能少这一块。
-	// 先落盘再置 Running=false —— 顺序反过来时，读串口线程可能在这两步之间
-	// 把设备吐出的尾巴数据写进日志，总结就不再是最后一段了。
-	if logPath != "" {
-		t.sealTaskLog(logPath, formatTaskSummary(stats, finalMsg, time.Now()))
-	}
-
-	t.set(func(rt *TaskRuntime) {
-		rt.Message = finalMsg
-		rt.Running = false
-		rt.Paused = false
-		rt.PausedReason = ""
-		rt.Phase = "done"
-		rt.PowerOn = false
-		rt.Countdown = 0
-		rt.CountdownTo = ""
-		rt.CmdIndex = -1
-		rt.CmdPhase = ""
-		rt.CmdCountdown = 0
-		// 界面在任务结束后就不再轮询了，最后一帧的 PingState 会一直留在界面上
-		// （主色描边像“还在检测”、红框像“刚失败”），所以必须在这里清空。
-		rt.PingState = ""
-	})
-}
-
-// runCommands 在 deadline 之前依次执行命令；complete 为 false 时 reason 说明卡在哪一步
-// （写给日志的 [CMD] 行，用户靠它知道是第几条命令出的问题）。
-func (a *App) runCommands(cmds []AutoCmd, deadline time.Time) (bool, string) {
-	t := &a.task
-	for i, cmd := range cmds {
-		if t.stopped() {
-			return false, fmt.Sprintf("命令 %d 未执行：任务已停止", i+1)
-		}
-		if !time.Now().Before(deadline) {
-			return false, fmt.Sprintf("运行时间内没轮到命令 %d（%s %q）", i+1, cmd.Type, cmd.Text)
-		}
-
-		t.set(func(rt *TaskRuntime) {
-			rt.Phase = "commands"
-			rt.CmdIndex = i
-			rt.CmdPhase = "exec"
-			rt.CmdCountdown = 0
-		})
-
-		if strings.EqualFold(cmd.Type, "RX") {
-			// 只认“开始等待之后”收到的数据：先清空缓冲，避免上一轮/上一条的旧数据立刻命中
-			t.clearRx()
-			// {AND} 把一条 RX 命令拆成多段期望：都在运行时间内出现过才算命中（顺序不限）。
-			parts := splitRxExpectations(cmd.Text)
-			matched := false
-			var missing []string
-			switch {
-			case len(parts) == 0:
-				// 只有分隔符：不判定期望，立刻命中（等同 needle 为空）
-				matched = true
-			case len(parts) == 1 && !hasAndSeparator(cmd.Text):
-				matched = t.waitForMatch(cmd.Text, deadline)
-			default:
-				matched, missing = t.waitForMatchAll(parts, deadline)
-			}
-			if !matched {
-				if t.stopped() {
-					return false, fmt.Sprintf("命令 %d 未执行完：任务已停止", i+1)
-				}
-				if missing != nil {
-					return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内缺少 %d 段：%s",
-						i+1, cmd.Type, cmd.Text, len(missing), quoteMissingParts(missing))
-				}
-				return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内没收到匹配数据", i+1, cmd.Type, cmd.Text)
-			}
-			// 命中就留一行标记：光看日志能知道这一步是靠哪条命令、什么数据过的。
-			at := time.Now().Format("15:04:05")
-			t.mu.Lock()
-			logPath := t.logPath
-			t.mu.Unlock()
-			a.note(logPath, at, "[RX 命中 "+at+"] 命令 "+strconv.Itoa(i+1)+
-				"（RX \""+formatCmdLogText(cmd.Text, false)+"\"）")
-		} else {
-			// TX：统一走 encodeCmdPayload —— HEX 按字节解析，文本展开 {ENTER} / {UP} 之类功能键标记，
-			// 再按 Enter 决定是否补一个 \r（命令后面常带空格，直接拼接会识别不到）。
-			payload, encErr := encodeCmdPayload(cmd.Text, cmd.Hex, cmd.Enter)
-			if encErr != nil {
-				t.set(func(rt *TaskRuntime) { rt.Message = fmt.Sprintf("第 %d 条命令编码失败：%v", i+1, encErr) })
-				return false, fmt.Sprintf("命令 %d（%s %q）编码失败：%v", i+1, cmd.Type, cmd.Text, encErr)
-			}
-			text := string(payload)
-			if res := a.taskSend(text); strings.HasPrefix(res, "Error") || strings.HasPrefix(res, "Send") {
-				t.set(func(rt *TaskRuntime) { rt.Message = "发送失败：" + res })
-				return false, fmt.Sprintf("命令 %d（%s %q）发送失败：%s", i+1, cmd.Type, cmd.Text, res)
-			}
-			// 发送成功才记录：日志里留一行 [TX 时:分:秒] 正文，同时推给界面高亮显示。
-			// 日志行与事件用同一个字符串：显示的是命令原文里的功能键标记（{UP} / {ENTER}），
-			// 而不是发出去的 ESC 序列 —— 后者在日志里就是乱码。时间也只取一次。
-			logText := formatCmdLogText(cmd.Text, cmd.Hex)
-			at := time.Now().Format("15:04:05")
-			t.mu.Lock()
-			logPath := t.logPath
-			t.mu.Unlock()
-			t.appendTxLog(logPath, at, logText)
-			a.emitTaskTx(at, logText)
-		}
-
-		// 执行完成后高亮数字并倒计时。
-		if cmd.Number > 0 {
-			until := time.Now().Add(time.Duration(cmd.Number) * time.Second)
-			t.set(func(rt *TaskRuntime) { rt.CmdPhase = "wait"; rt.CmdCountdown = cmd.Number })
-			for {
-				remaining := int(time.Until(until).Seconds() + 0.999)
-				if remaining < 0 {
-					remaining = 0
-				}
-				t.set(func(rt *TaskRuntime) { rt.CmdCountdown = remaining })
-				if remaining == 0 || !time.Now().Before(deadline) {
-					break
-				}
-				if !t.sleep(100 * time.Millisecond) {
-					return false, fmt.Sprintf("命令 %d 未执行完：任务已停止", i+1)
-				}
-			}
-			if !time.Now().Before(deadline) {
-				return false, fmt.Sprintf("运行时间在命令 %d 之后用完，剩余命令未执行", i+1)
-			}
-		}
-	}
-
-	t.set(func(rt *TaskRuntime) { rt.CmdIndex = -1; rt.CmdPhase = ""; rt.CmdCountdown = 0 })
-	return true, ""
 }
 
 // runPingCheck 在「命令跑完、运行时间到」之后探测一次目标地址，返回成功回包数。

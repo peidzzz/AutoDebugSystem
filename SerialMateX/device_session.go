@@ -57,13 +57,16 @@ type deviceSession struct {
 	lastErr    string
 
 	ring *rxRing
-	rx   rxChan
+	rx   *rxChan
 
 	idx int // 在 App.devices 里的下标，事件里用它标识设备
+
+	// sendHook 是给“兼容旧串口连接”的合成会话用的：写数据直接走旧路径。
+	sendHook func(string) error
 }
 
 func newDeviceSession(cfg DeviceConfig, idx int) *deviceSession {
-	return &deviceSession{cfg: cfg, ring: newRxRing(rxRingCapacity), idx: idx}
+	return &deviceSession{cfg: cfg, ring: newRxRing(rxRingCapacity), rx: &rxChan{}, idx: idx}
 }
 
 // id 返回稳定的设备 ID。
@@ -380,6 +383,22 @@ func (a *App) ClearDeviceBuffer(id string) bool {
 	s.mu.Unlock()
 	s.rx.clear()
 	return true
+}
+
+// sendText 直接向设备写一段数据（任务 TX 用）。
+func (s *deviceSession) sendText(data string) error {
+	if s.sendHook != nil {
+		return s.sendHook(data)
+	}
+	s.mu.Lock()
+	rwc := s.rwc
+	connected := s.connected
+	s.mu.Unlock()
+	if !connected || rwc == nil {
+		return errDeviceNotConnected
+	}
+	_, err := rwc.Write([]byte(data))
+	return err
 }
 
 // DeviceSend 向一台设备写数据（手动输入 / 任务的 TX 都走这里）。
