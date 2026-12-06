@@ -1580,7 +1580,7 @@ type ThemeType = {
   error: string;
 };
 
-type SkinId = 'spatial' | 'aurora' | 'cyberpunk' | 'ai-native' | 'bento' | 'soft';
+type SkinId = 'spatial' | 'aurora' | 'cyberpunk' | 'ai-native' | 'bento' | 'soft' | 'fluent' | 'apple';
 
 interface SkinDef {
   id: SkinId;
@@ -1728,6 +1728,52 @@ const SKINS: SkinDef[] = [
       '--blur': '12px',
       '--accent': '#8FA8C0',
       '--glow': 'rgba(109,139,168,0.35)'
+    }
+  },
+  {
+    id: 'fluent',
+    name: 'Fluent',
+    desc: '亚克力 · 蓝色强调（微软 Fluent）',
+    swatch: ['#F3F3F3', '#0067C0', '#FFFFFF'],
+    theme: { bgMain: '#F3F3F3', bgSide: '#EBEBEB', primary: '#0067C0', textMain: '#1B1B1B', textSub: '#5D5D5D', error: '#C42B1C' },
+    vars: {
+      '--card': 'rgba(255,255,255,0.86)',
+      '--field': 'rgba(255,255,255,0.70)',
+      '--hover': 'rgba(0,0,0,0.045)',
+      '--line': 'rgba(0,0,0,0.09)',
+      '--line-2': 'rgba(0,0,0,0.18)',
+      '--accent-soft': 'rgba(0,103,192,0.10)',
+      '--accent-ring': 'rgba(0,103,192,0.26)',
+      '--shadow-xs': '0 1px 2px rgba(0,0,0,0.08)',
+      '--shadow-md': '0 8px 16px rgba(0,0,0,0.12)',
+      '--shadow-lg': '0 16px 28px rgba(0,0,0,0.16)',
+      '--radius': '6px',
+      '--blur': '20px',
+      '--accent': '#4CC2FF',
+      '--glow': 'rgba(0,103,192,0.30)'
+    }
+  },
+  {
+    id: 'apple',
+    name: 'Apple',
+    desc: '留白 · 果冻圆角（Apple 人机界面）',
+    swatch: ['#F5F5F7', '#0071E3', '#FFFFFF'],
+    theme: { bgMain: '#F5F5F7', bgSide: '#EDEDF0', primary: '#0071E3', textMain: '#1D1D1F', textSub: '#6E6E73', error: '#FF3B30' },
+    vars: {
+      '--card': '#FFFFFF',
+      '--field': '#F2F2F7',
+      '--hover': '#F0F0F4',
+      '--line': 'rgba(0,0,0,0.10)',
+      '--line-2': 'rgba(0,0,0,0.20)',
+      '--accent-soft': 'rgba(0,113,227,0.10)',
+      '--accent-ring': 'rgba(0,113,227,0.22)',
+      '--shadow-xs': '0 1px 2px rgba(0,0,0,0.05)',
+      '--shadow-md': '0 8px 24px rgba(0,0,0,0.09)',
+      '--shadow-lg': '0 22px 48px rgba(0,0,0,0.14)',
+      '--radius': '14px',
+      '--blur': '18px',
+      '--accent': '#5AC8FA',
+      '--glow': 'rgba(0,113,227,0.26)'
     }
   }
 ];
