@@ -35,6 +35,9 @@ type App struct {
 	connType     ConnectionType
 	isConnected  bool
 	readStopChan chan struct{}
+	// connGen 每次成功建立连接都 +1。旧的读循环读到错误时用它判断自己是不是已经过期的那个，
+	// 过期就只退出、不去 Close 新连接（否则断开再连，旧循环隔一两秒会把新端口关掉）。
+	connGen uint64
 
 	// 设备页：每台被测设备一条独立连接（串口或 SSH），与上面的 SERIAL 连接互不影响
 	devMu        sync.Mutex
@@ -505,7 +508,10 @@ func (a *App) rxFlusher(stop chan struct{}) {
 
 func (a *App) startReadLoop(reader io.Reader) {
 	a.isConnected = true
+	a.connGen++
+	gen := a.connGen
 	a.readStopChan = make(chan struct{})
+
 	go a.rxFlusher(a.readStopChan)
 
 	go func() {
@@ -517,7 +523,13 @@ func (a *App) startReadLoop(reader io.Reader) {
 			default:
 				n, err := reader.Read(buff)
 				if err != nil {
-					if a.isConnected {
+					// 这个循环可能已经是上一代连接（用户断开后又连上了新的）：
+					// 此时既不能报错，更不能 Close，否则会把新端口关掉。
+					a.mutex.Lock()
+					stale := a.connGen != gen || !a.isConnected
+					a.mutex.Unlock()
+
+					if !stale {
 						fmt.Printf("Read Error: %v\n", err)
 						runtime.EventsEmit(a.ctx, "serial-error", err.Error())
 						a.Close()

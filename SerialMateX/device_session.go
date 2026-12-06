@@ -79,6 +79,9 @@ type deviceSession struct {
 	connecting bool
 	closing    bool // 用户主动断开：读循环收到错误时不要当成故障
 	lastErr    string
+	// gen 是连接的“代号”：每次连接/断开都 +1。旧的读循环只在自己这一代还小时才允许
+	// 改会话状态，避免断开后立刻重连时，旧循环把新连接清掉（表现为端口开一两秒就没了）。
+	gen uint64
 
 	ring *rxRing
 	rx   *rxChan
@@ -197,6 +200,7 @@ func (a *App) syncDeviceSessions() {
 				// 连接参数变了：断开旧连接，等用户重新连（缓冲保留，避免误清历史）
 				if s.connected || s.connecting {
 					s.closing = true
+					s.gen++
 					if s.rwc != nil {
 						_ = s.rwc.Close()
 					}
@@ -221,6 +225,7 @@ func (a *App) syncDeviceSessions() {
 		if !kept[s] {
 			s.mu.Lock()
 			s.closing = true
+			s.gen++
 			if s.rwc != nil {
 				_ = s.rwc.Close()
 			}
@@ -273,19 +278,30 @@ func (a *App) DeviceConnect(id string) string {
 		return "Error: 设备正在连接"
 	}
 	s.connecting = true
+	s.closing = false
 	s.lastErr = ""
+	s.gen++
+	gen := s.gen
 	cfg := s.cfg
 	s.mu.Unlock()
 
-	go a.deviceOpenAsync(s, cfg)
+	go a.deviceOpenAsync(s, cfg, gen)
 	return "Connecting"
 }
 
 // deviceOpenAsync 异步打开设备：SSH 登录可能几百毫秒，不能阻塞界面线程。
-func (a *App) deviceOpenAsync(s *deviceSession, cfg DeviceConfig) {
+func (a *App) deviceOpenAsync(s *deviceSession, cfg DeviceConfig, gen uint64) {
 	rwc, err := openDeviceTransport(cfg)
 
 	s.mu.Lock()
+	if s.gen != gen {
+		// 打开期间用户又点了断开/重连：这次结果作废，把已经打开的句柄关掉，别泄漏串口
+		s.mu.Unlock()
+		if rwc != nil {
+			_ = rwc.Close()
+		}
+		return
+	}
 	s.connecting = false
 	if err != nil {
 		s.lastErr = err.Error()
@@ -307,26 +323,24 @@ func (a *App) deviceOpenAsync(s *deviceSession, cfg DeviceConfig) {
 	s.mu.Unlock()
 
 	a.emitDeviceState(s, true, "")
-	go a.deviceReadLoop(s)
+	go a.deviceReadLoop(s, gen, rwc)
 }
 
 // deviceReadLoop 持续读取设备输出：写环形缓冲、喂 RX 上下文、推事件、交给任务引擎。
-func (a *App) deviceReadLoop(s *deviceSession) {
+func (a *App) deviceReadLoop(s *deviceSession, gen uint64, rwc io.ReadWriteCloser) {
 	buf := make([]byte, 4096)
 	for {
-		s.mu.Lock()
-		rwc := s.rwc
-		s.mu.Unlock()
-		if rwc == nil {
-			return
-		}
-
 		n, err := rwc.Read(buf)
 		if n > 0 {
 			a.deviceData(s, buf[:n])
 		}
 		if err != nil {
 			s.mu.Lock()
+			if s.gen != gen || s.rwc != rwc {
+				// 这一代连接已经被断开/替换：不能动会话状态，更不能碰新连接的句柄
+				s.mu.Unlock()
+				return
+			}
 			graceful := s.closing
 			s.connected = false
 			s.rwc = nil
@@ -375,6 +389,7 @@ func (a *App) DeviceDisconnect(id string) string {
 
 	s.mu.Lock()
 	s.closing = true
+	s.gen++ // 让这一代的旧读循环彻底失效
 	rwc := s.rwc
 	s.rwc = nil
 	s.connected = false

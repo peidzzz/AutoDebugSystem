@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -157,6 +158,106 @@ func TestSyncDeviceSessionsKeepsExisting(t *testing.T) {
 		t.Fatal("同 ID 设备改名不应断开连接")
 	}
 }
+// 断开后立刻重连：旧的读循环会因端口关闭而返回错误，它不能把新连接清掉。
+// 这是「串口只能开启一次、重连后一两秒自动断开」的回归测试。
+func TestDeviceReconnectKeepsNewConnection(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SERIALMATEX_DEVICES_DIR", dir)
+	if err := SaveDevices([]DeviceConfig{{ID: "dev-1", Name: "测试板", Kind: DeviceSerial, Port: "COM_TEST"}}); err != nil {
+		t.Fatalf("save devices: %v", err)
+	}
+
+	oldOpen := openDeviceTransport
+	var mu sync.Mutex
+	var peers []net.Conn
+	openDeviceTransport = func(DeviceConfig) (io.ReadWriteCloser, error) {
+		server, client := net.Pipe()
+		mu.Lock()
+		peers = append(peers, client)
+		mu.Unlock()
+		return server, nil
+	}
+	t.Cleanup(func() {
+		openDeviceTransport = oldOpen
+		mu.Lock()
+		for _, p := range peers {
+			_ = p.Close()
+		}
+		mu.Unlock()
+	})
+
+	app := &App{}
+	app.syncDeviceSessions()
+
+	if got := app.DeviceConnect("dev-1"); got != "Connecting" {
+		t.Fatalf("第一次连接 = %q", got)
+	}
+	waitFor(t, "第一次连上", func() bool { return app.GetDevices()[0].Connected })
+
+	if got := app.DeviceDisconnect("dev-1"); got != "Success" {
+		t.Fatalf("断开 = %q", got)
+	}
+	// 不等旧读循环收尾，立刻重连（真机上点得很快就是这个场景）
+	if got := app.DeviceConnect("dev-1"); got != "Connecting" {
+		t.Fatalf("第二次连接 = %q", got)
+	}
+	waitFor(t, "第二次连上", func() bool { return app.GetDevices()[0].Connected })
+
+	// 给旧读循环足够时间从已关闭的旧端口返回错误
+	time.Sleep(200 * time.Millisecond)
+	if !app.GetDevices()[0].Connected {
+		t.Fatal("重连后的连接被旧读循环清掉了（连接自己消失）")
+	}
+
+	// 新连接必须还能收数据
+	mu.Lock()
+	peer := peers[len(peers)-1]
+	mu.Unlock()
+	go func() { _, _ = peer.Write([]byte("still alive\r\n")) }()
+	waitFor(t, "新连接还能收数据", func() bool { return app.GetDeviceBuffer("dev-1") != "" })
+}
+
+// 旧代的读循环拿到错误时，只允许退出，不允许改会话状态、更不能碰新连接的句柄。
+func TestStaleDeviceReadLoopDoesNotClobber(t *testing.T) {
+	app := &App{}
+	s := newDeviceSession(DeviceConfig{ID: "dev-1", Name: "测试板", Kind: DeviceSerial, Port: "COM1"}, 0)
+
+	oldServer, oldPeer := net.Pipe()
+	defer oldPeer.Close()
+	defer oldServer.Close()
+	s.mu.Lock()
+	s.connected = true
+	s.rwc = oldServer
+	s.gen = 1
+	s.mu.Unlock()
+
+	go app.deviceReadLoop(s, 1, oldServer)
+
+	// 模拟用户重连：换新的句柄、代号 +1
+	newServer, newPeer := net.Pipe()
+	defer newServer.Close()
+	defer newPeer.Close()
+	s.mu.Lock()
+	s.gen = 2
+	s.rwc = newServer
+	s.connected = true
+	s.mu.Unlock()
+
+	// 旧端口关闭 → 旧读循环收到错误
+	_ = oldPeer.Close()
+	time.Sleep(150 * time.Millisecond)
+
+	s.mu.Lock()
+	connected, rwc := s.connected, s.rwc
+	s.mu.Unlock()
+	if !connected {
+		t.Fatal("旧读循环把新连接标成了断开")
+	}
+	if rwc != newServer {
+		t.Fatal("旧读循环清掉了新连接的句柄")
+	}
+}
+
 // 卡片第二行是地址，第三行是帧格式 / 登录密码。
 func TestDeviceAddressShowsSerialBaud(t *testing.T) {
 	if got := deviceAddress(DeviceConfig{Kind: DeviceSerial, Port: "COM7", BaudRate: 921600}); got != "COM7" {
