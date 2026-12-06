@@ -85,7 +85,7 @@ func TestDeviceSessionConnectReceiveAndSend(t *testing.T) {
 		n, _ := peer.Read(buf)
 		readDone <- string(buf[:n])
 	}()
-	if got := app.DeviceSend(id, "AT+RST\r"); got != "Success" {
+	if got := app.DeviceSend(id, "AT+RST\r"); got != "Sent" {
 		t.Fatalf("DeviceSend = %q", got)
 	}
 	select {

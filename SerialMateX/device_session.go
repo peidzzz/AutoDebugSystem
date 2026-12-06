@@ -499,7 +499,8 @@ func (a *App) DeviceSend(id, text string) string {
 	if _, err := rwc.Write([]byte(text)); err != nil {
 		return fmt.Sprintf("Error: %v", err)
 	}
-	return "Success"
+	// 与 SendData 保持一致：界面统一用 "Sent" 判断发送成功。
+	return "Sent"
 }
 
 // emitDeviceState 把连接状态变化推给界面。
