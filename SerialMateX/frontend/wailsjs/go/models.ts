@@ -1,4 +1,67 @@
 export namespace main {
+
+export class DeviceConfig {
+    id: string;
+    name: string;
+    kind: string;
+    port: string;
+    baudRate: number;
+    dataBits: number;
+    stopBits: number;
+    parity: string;
+    host: string;
+    sshPort: number;
+    user: string;
+    password: string;
+
+	    static createFrom(source: any = {}) {
+	        return new DeviceConfig(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+        this.id = source["id"];
+        this.name = source["name"];
+        this.kind = source["kind"];
+        this.port = source["port"];
+        this.baudRate = source["baudRate"];
+        this.dataBits = source["dataBits"];
+        this.stopBits = source["stopBits"];
+        this.parity = source["parity"];
+        this.host = source["host"];
+        this.sshPort = source["sshPort"];
+        this.user = source["user"];
+        this.password = source["password"];
+	    }
+	}
+
+	export class DeviceInfo {
+    id: string;
+    name: string;
+    kind: string;
+    address: string;
+    connected: boolean;
+    connecting: boolean;
+    bufferBytes: number;
+    active: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new DeviceInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+        this.id = source["id"];
+        this.name = source["name"];
+        this.kind = source["kind"];
+        this.address = source["address"];
+        this.connected = source["connected"];
+        this.connecting = source["connecting"];
+        this.bufferBytes = source["bufferBytes"];
+        this.active = source["active"];
+	    }
+	}
+
 	
 	export class AutoCmd {
 	    type: string;

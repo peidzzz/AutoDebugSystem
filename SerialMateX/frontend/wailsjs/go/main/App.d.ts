@@ -79,3 +79,25 @@ export function StartTask(arg1:main.TaskRunOptions):Promise<string>;
 export function StopTask():Promise<string>;
 
 export function SaveUIBackground(arg1:string):Promise<string>;
+
+export function GetDeviceConfigs():Promise<Array<main.DeviceConfig>>;
+
+export function SaveDevices(arg1:Array<main.DeviceConfig>):Promise<void>;
+
+export function GetDevicesPath():Promise<string>;
+
+export function GetDevices():Promise<Array<main.DeviceInfo>>;
+
+export function DeviceConnect(arg1:string):Promise<string>;
+
+export function DeviceDisconnect(arg1:string):Promise<string>;
+
+export function DeviceSelect(arg1:string):Promise<void>;
+
+export function GetSelectedDevice():Promise<string>;
+
+export function GetDeviceBuffer(arg1:string):Promise<string>;
+
+export function ClearDeviceBuffer(arg1:string):Promise<void>;
+
+export function DeviceSend(arg1:string, arg2:string):Promise<string>;

@@ -28,7 +28,8 @@ use([
 provide(THEME_KEY, 'dark'); // Or dynamics based on app theme
 
 // 引入后端方法 (GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp)
-import { GetSerialPorts, OpenSerial, OpenTcpClient, OpenTcpServer, OpenUdp, Close as CloseConnection, SendData, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, ExportAutoCmds, ListAutoCmdSets, SwitchAutoCmdSet, CreateAutoCmdSet, DeleteAutoCmdSet, SaveUIBackground } from '../wailsjs/go/main/App';
+import { GetSerialPorts, OpenSerial, OpenTcpClient, OpenTcpServer, OpenUdp, Close as CloseConnection, SendData, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, ExportAutoCmds, ListAutoCmdSets, SwitchAutoCmdSet, CreateAutoCmdSet, DeleteAutoCmdSet, SaveUIBackground, GetDevices, GetDeviceConfigs, SaveDevices, GetDevicesPath, DeviceConnect, DeviceDisconnect, DeviceSelect, GetSelectedDevice, GetDeviceBuffer, ClearDeviceBuffer, DeviceSend } from '../wailsjs/go/main/App';
+import type { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { shallowRef } from 'vue';
 import '@xterm/xterm/css/xterm.css';
@@ -53,10 +54,10 @@ const portList = ref<string[]>([]);
 const selectedPort = ref('');
 const isConnected = ref(false);
 
-// 标签页：SERIAL / TASK 并排；NETWORK（TCP 客户端、TCP 服务端、UDP）收进右侧“更多”按钮的弹出菜单
-type ConnectionMode = 'SERIAL' | 'NETWORK' | 'TASK';
+// 标签页：DEVICE / TASK 并排；NETWORK（TCP 客户端、TCP 服务端、UDP）收进右侧“更多”按钮的弹出菜单
+type ConnectionMode = 'DEVICE' | 'NETWORK' | 'TASK';
 type NetworkMode = 'TCP_CLIENT' | 'TCP_SERVER' | 'UDP';
-const mode = ref<ConnectionMode>('SERIAL');
+const mode = ref<ConnectionMode>('DEVICE');
 const netMode = ref<NetworkMode>('TCP_CLIENT');
 // “更多”按钮的弹出菜单开关（沿用原项目的 dropdown-fade 弹出效果）
 const showMoreMenu = ref(false);
@@ -67,9 +68,9 @@ const switchMode = (m: ConnectionMode) => {
   showMoreMenu.value = false;
 };
 
-// 左侧标签页定义：SERIAL 与 TASK 并排
+// 左侧标签页定义：DEVICE 与 TASK 并排
 const modeTabs: { key: ConnectionMode; label: string }[] = [
-  { key: 'SERIAL', label: 'SERIAL' },
+  { key: 'DEVICE', label: 'DEVICE' },
   { key: 'TASK', label: 'TASK' }
 ];
 
@@ -100,6 +101,28 @@ const stopBits = ref(1);
 const parity = ref('None');
 // 典型波特率：下拉只给常用值，避免手输笔误连不上（12 项与设备参数弹窗保持一致）
 const baudOptions = [4800, 9600, 14400, 19200, 38400, 57600, 115200, 128000, 230400, 256000, 460800, 921600];
+
+// --- DEVICE：多设备列表（数据来自 exe\config 目录的 devices.ini）---
+const devList = ref<main.DeviceInfo[]>([]);
+const devSelectedId = ref('');
+const devModalOpen = ref(false);
+const devDraft = ref<main.DeviceConfig | null>(null);
+const devDraftIsNew = ref(false);
+const devErr = ref('');
+let devicePollTimer = 0;
+const emptyDevDraft = (): main.DeviceConfig => ({
+  id: '', name: '', kind: 'serial', port: '', baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'None',
+  host: '', sshPort: 22, user: '', password: ''
+} as main.DeviceConfig);
+// 下一台设备的稳定 ID：dev-1、dev-2 ……（删掉中间那台也不复用旧 ID）
+const nextDevId = (list: main.DeviceConfig[]): string => {
+  let max = 0;
+  for (const d of list) {
+    const m = /^dev-(\d+)$/.exec(d.id || '');
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return 'dev-' + (max + 1);
+};
 
 // Network 参数
 const netIp = ref('127.0.0.1');
@@ -937,7 +960,7 @@ const cancelAutoCmdDialog = () => {
 // 启动 / 停止任务：真正的执行在后端 task.go 里，这里只发起请求并轮询状态
 const taskLocked = computed(() => taskRt.value.running);
 // 只有串口已连接才能启动任务；连接类型是否真的是 SERIAL 由后端 StartTask 再校验一次
-const canStartTask = computed(() => isConnected.value);
+const canStartTask = computed(() => (mode.value === 'DEVICE' ? devConnectedCount.value > 0 : isConnected.value));
 
 let taskPollTimer: number | null = null;
 const stopTaskPolling = () => {
@@ -1202,7 +1225,8 @@ const mountTerminal = () => {
     fontSize: 12,
     lineHeight: 1.35,
     cursorBlink: true,
-    scrollback: 5000,
+    // 回滚容量按 8 MiB 设备缓冲来：设备一次吐几十万字符时，5000 行不够回放历史
+      scrollback: 50000,
     // 只发 LF 的设备（MCU 的 printf("x\n")）按行视图时代的语义处理：换行并回到行首。
     convertEol: true,
     allowTransparency: false,
@@ -1941,6 +1965,14 @@ onMounted(async () => {
   await loadTaskConfig();
   // 右侧栏 AUTO CMD：读取 auto_cmd.txt（不存在时自动创建）
   await loadAutoCmds();
+  // DEVICE 页：读取 devices.ini 里的设备列表与连接状态
+  await loadDevList();
+  devicePollTimer = window.setInterval(() => {
+    if (mode.value === 'DEVICE') void loadDevList();
+  }, 1500);
+  // 当前选中设备的历史输出先回放一遍（之后切设备由 selectDev 再回放）
+  await replayDevBuffer();
+  EventsOn("device-data", onDeviceData);
 
   // 把当前皮肤的底色同步给 Go 侧（下次启动先铺这个色，避免闪默认色）。
   // 首次运行时 ui_config.ini 还不存在，这次调用会顺手把它建起来。
@@ -1968,6 +2000,9 @@ onMounted(async () => {
 
   // 启动处理循环
   startProcessingLoop();
+
+  // 设备连接状态变化（连接成功/失败/断开）时刷新卡片，不等下一次轮询
+  EventsOn("device-state", () => { void loadDevList(); });
 
   // 接收区获焦时的粘贴兜底（见 onDocumentPaste）
   document.addEventListener('paste', onDocumentPaste);
@@ -2022,6 +2057,10 @@ onUnmounted(() => {
     pingFlashTimer = null;
   }
   document.removeEventListener('paste', onDocumentPaste);
+  if (devicePollTimer !== 0) {
+    window.clearInterval(devicePollTimer);
+    devicePollTimer = 0;
+  }
   stopProcessingLoop();
   stopTaskPolling();
   termObserver?.disconnect();
@@ -2039,6 +2078,147 @@ const base64ToBytes = (base64: string): number[] => {
   const bytes = new Array(len);
   for (let i = 0; i < len; i++) bytes[i] = binaryString.charCodeAt(i);
   return bytes;
+};
+
+const loadDevList = async () => {
+  try {
+    const list = await GetDevices();
+    devList.value = list;
+    const cur = await GetSelectedDevice();
+    if (cur) devSelectedId.value = cur;
+    // 选中的设备被删掉了：回落到第一台已连接（或第一台）
+    if (!devList.value.some(d => d.id === devSelectedId.value)) {
+      const fallback = devList.value.find(d => d.connected) || devList.value[0];
+      if (fallback) {
+        devSelectedId.value = fallback.id;
+        await DeviceSelect(fallback.id);
+      } else {
+        devSelectedId.value = '';
+      }
+    }
+  } catch (e) { console.error(e); }
+};
+
+const devSelected = computed(() => devList.value.find(d => d.id === devSelectedId.value) || null);
+const devConnectedCount = computed(() => devList.value.filter(d => d.connected).length);
+
+const selectDev = async (d: main.DeviceInfo) => {
+  if (devSelectedId.value === d.id) return;
+  devSelectedId.value = d.id;
+  try { await DeviceSelect(d.id); } catch (e) { console.error(e); }
+  await replayDevBuffer();
+};
+
+// 切换设备时把该设备缓冲区里的历史输出整体回放一遍：
+// 先清屏，再把 8 MiB 环形缓冲的当前内容写进终端，滚动条停在最新一行。
+const replayDevBuffer = async () => {
+  clearReceive();
+  const id = devSelectedId.value;
+  if (!id) return;
+  try {
+    const b64 = await GetDeviceBuffer(id);
+    if (!b64) return;
+    const bytes = base64ToBytes(b64);
+    if (bytes.length === 0) return;
+    writeTermBytes(bytes);
+    rxCount.value = bytes.length;
+  } catch (e) {
+    console.error('回放设备缓冲失败:', e);
+  }
+};
+
+// 设备输出：只显示当前选中那台（其余设备的数据仍在后端缓冲里，切过去再回放）
+const onDeviceData = (data: any) => {
+  if (!data || typeof data !== 'object') return;
+  if (String(data.id ?? '') !== devSelectedId.value) return;
+  let bytes: number[] = [];
+  try {
+    bytes = typeof data.data === 'string' ? base64ToBytes(data.data) : (Array.isArray(data.data) ? data.data : []);
+  } catch (e) {
+    console.error('device-data 解码失败:', e);
+    return;
+  }
+  if (bytes.length > 0) incomingDataQueue.push(bytes);
+};
+
+const toggleDevConnect = async (d: main.DeviceInfo) => {
+  try {
+    if (d.connected || d.connecting) {
+      await DeviceDisconnect(d.id);
+    } else {
+      const res = await DeviceConnect(d.id);
+      if (res !== 'Connecting' && res !== 'Success' && res !== 'Already connected') {
+        showModal('连接失败', res, 'error');
+      }
+    }
+    await loadDevList();
+  } catch (e) {
+    showModal('连接失败', String(e), 'error');
+  }
+};
+
+const openDevEditor = async (d?: main.DeviceInfo) => {
+  try {
+    await refreshPorts();
+    const cfgs = await GetDeviceConfigs();
+    if (d) {
+      const found = cfgs.find(c => c.id === d.id);
+      devDraft.value = found ? { ...found } : null;
+      devDraftIsNew.value = false;
+    } else {
+      const draft = emptyDevDraft();
+      draft.port = portList.value[0] || '';
+      devDraft.value = draft;
+      devDraftIsNew.value = true;
+    }
+    devErr.value = '';
+    devModalOpen.value = true;
+  } catch (e) {
+    showModal('读取设备配置失败', String(e), 'error');
+  }
+};
+
+const closeDevEditor = () => {
+  devModalOpen.value = false;
+  devDraft.value = null;
+  devErr.value = '';
+};
+
+const saveDevDraft = async () => {
+  const d = devDraft.value;
+  if (!d) return;
+  if (!d.name.trim()) { devErr.value = '设备名不能为空'; return; }
+  if (d.kind === 'serial') {
+    if (!d.port) { devErr.value = '请选择串口'; return; }
+  } else if (!d.host.trim() || !d.user.trim()) {
+    devErr.value = 'SSH 设备需要填 IP 和用户名';
+    return;
+  }
+  try {
+    const list = (await GetDeviceConfigs()).map(c => ({ ...c }));
+    const payload = { ...d, name: d.name.trim() } as main.DeviceConfig;
+    const idx = list.findIndex(c => c.id === d.id);
+    if (idx >= 0) list[idx] = payload;
+    else { payload.id = nextDevId(list); list.push(payload); }
+    await SaveDevices(list);
+    closeDevEditor();
+    await loadDevList();
+  } catch (e) {
+    devErr.value = String(e).replace(/^Error:\s*/, '');
+  }
+};
+
+const deleteDevDraft = async () => {
+  const d = devDraft.value;
+  if (!d || devDraftIsNew.value) { closeDevEditor(); return; }
+  try {
+    const list = (await GetDeviceConfigs()).filter(c => c.id !== d.id);
+    await SaveDevices(list);
+    closeDevEditor();
+    await loadDevList();
+  } catch (e) {
+    devErr.value = String(e).replace(/^Error:\s*/, '');
+  }
 };
 
 const refreshPorts = async () => {
@@ -2060,10 +2240,7 @@ const toggleConnection = async () => {
 
   let res = "";
 
-  if (mode.value === 'SERIAL') {
-    if (!selectedPort.value) return;
-    res = await OpenSerial(selectedPort.value, Number(baudRate.value), Number(dataBits.value), Number(stopBits.value), parity.value);
-  } else if (mode.value === 'NETWORK') {
+  if (mode.value === 'NETWORK') {
     if (netMode.value === 'TCP_CLIENT') {
       if (!netIp.value || !netPort.value) return;
       res = await OpenTcpClient(netIp.value, netPort.value);
@@ -2114,12 +2291,22 @@ const buildPayload = (text: string): string | null => {
   return payload;
 };
 
+// DEVICE 页的发送：发给当前选中那台设备；SERIAL/NETWORK 仍走原来的 SendData
+const sendViaActive = async (payload: string): Promise<string> => {
+  if (mode.value === 'DEVICE') {
+    if (!devSelectedId.value) return '没有选中的设备';
+    if (!devSelected.value?.connected) return '选中的设备未连接';
+    return await DeviceSend(devSelectedId.value, payload);
+  }
+  return await SendData(payload);
+};
+
 // 统一的发送入口：TX EDITOR 回车发送走这里（按 Hex / 行尾设置转换）
 const sendPayload = async (text: string): Promise<boolean> => {
   const payload = buildPayload(text);
   if (payload === null) return false;
 
-  const res = await SendData(payload);
+  const res = await sendViaActive(payload);
   if (res === 'Sent') {
     txCount.value += payload.length;
     return true;
@@ -2132,12 +2319,17 @@ const sendPayload = async (text: string): Promise<boolean> => {
 // 终端式直接发送：不经 Hex / 行尾转换，按原样发出（RX MONITOR 里键入即用）
 const sendRaw = async (text: string): Promise<boolean> => {
   if (!text) return false;
-  if (!isConnected.value) {
+  if (mode.value === 'DEVICE') {
+    if (!devSelected.value?.connected) {
+      showModal("未连接", "请先连接选中的设备，再发送数据", 'error');
+      return false;
+    }
+  } else if (!isConnected.value) {
     showModal("未连接", "请先连接串口或网络，再发送数据", 'error');
     return false;
   }
 
-  const res = await SendData(text);
+  const res = await sendViaActive(text);
   if (res === 'Sent') {
     txCount.value += text.length;
     return true;
@@ -2506,10 +2698,46 @@ const scrollToBottom = () => {
   term?.scrollToBottom();
 };
 
+// 有些全屏程序退出时会发 ESC[3J（xterm 的 eraseSavedLines）——它清的是**整个回滚缓冲**，
+// 于是进入程序之前的打印全被抹掉，看起来就像「minicom 一退出，之前的日志都没了」。
+// 这里把它降级成 ESC[2J（只清可见屏），退出后往上滚仍能看到进入之前的输出。
+// 串口数据是按块到的，ESC[3J 可能被切在两个块里，所以末尾不完整的前缀要留到下一块再拼。
+let termWipeCarry: number[] = [];
+const ESC_3J = [0x1b, 0x5b, 0x33, 0x4a];
+const hasSuffix = (arr: number[], seq: number[]): boolean => {
+  if (arr.length < seq.length) return false;
+  for (let i = 0; i < seq.length; i++) if (arr[arr.length - seq.length + i] !== seq[i]) return false;
+  return true;
+};
+const stripScrollbackWipe = (input: number[]): number[] => {
+  const bytes = termWipeCarry.concat(input);
+  termWipeCarry = [];
+  let out: number[] = [];
+  for (let i = 0; i < bytes.length; i++) {
+    if (i + 3 < bytes.length && bytes[i] === 0x1b && bytes[i + 1] === 0x5b && bytes[i + 2] === 0x33 && bytes[i + 3] === 0x4a) {
+      out.push(...ESC_3J.slice(0, 2), 0x32, 0x4a);
+      i += 3;
+      continue;
+    }
+    out.push(bytes[i]);
+  }
+  // 结尾可能是 ESC / ESC[ / ESC[3，留到下一块
+  for (let k = 3; k >= 1; k--) {
+    if (hasSuffix(out, ESC_3J.slice(0, k))) {
+      termWipeCarry = out.slice(out.length - k);
+      out = out.slice(0, out.length - k);
+      break;
+    }
+  }
+  return out;
+};
+
 const writeTermBytes = (bytes: number[]) => {
   if (!term || bytes.length === 0) return;
-  term.write(new Uint8Array(bytes));
+  const clean = stripScrollbackWipe(bytes);
+  if (clean.length > 0) term.write(new Uint8Array(clean));
 };
+(window as any).__writeTermBytes = writeTermBytes;
 
 // 会话标记行（TX / RX 命中 / PWR）：暗色小字，前后换行保证不接在设备半行后面。
 // 关闭后终端只剩设备原始输出，拿去对照设备屏幕时更干净。
@@ -2672,110 +2900,44 @@ const writeNote = (text: string, color = 32) => {
         <section class="panel settings-card" :class="{ 'is-locked': taskLocked }">
           <div class="panel-head">
             <span class="eyebrow">{{ mode === 'TASK' ? 'TASK' : mode }} settings</span>
-            <span class="conn-dot" :class="{ 'is-on': isConnected }" :title="isConnected ? '已连接' : '未连接'"></span>
+            <span class="conn-dot" :class="{ 'is-on': mode === 'DEVICE' ? devConnectedCount > 0 : isConnected }" :title="mode === 'DEVICE' ? (devConnectedCount > 0 ? devConnectedCount + ' 台已连接' : '没有已连接的设备') : (isConnected ? '已连接' : '未连接')"></span>
           </div>
 
           <div class="panel-body">
-            <div v-if="mode === 'SERIAL'" key="SERIAL" class="field-stack">
-              <!-- 端口 Port -->
-              <div class="field-row">
-                <label class="field-label">端口</label>
-                <div class="field-wrap">
-                  <button @click="!isConnected && (refreshPorts(), showPortDropdown = !showPortDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
-                    <span class="truncate">{{ selectedPort || '选择端口' }}</span>
-                    <svg class="chev" :class="{ 'is-open': showPortDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                  </button>
-                  <div v-if="showPortDropdown && !isConnected" @click="showPortDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                  <Transition name="slide-fade">
-                    <div v-if="showPortDropdown && !isConnected" class="menu">
-                      <button v-for="p in portList" :key="p" @click="selectedPort = p; showPortDropdown = false" class="menu-item" :class="{ 'is-on': selectedPort === p }">
-                        <span>{{ p }}</span>
-                        <span v-if="selectedPort === p" class="menu-tick">✓</span>
-                      </button>
-                      <div v-if="portList.length === 0" class="menu-empty">无可用端口</div>
-                    </div>
-                  </Transition>
+<div v-if="mode === 'DEVICE'" key="DEVICE" class="field-stack">
+              <div class="dev-head">
+                <span class="micro">Devices</span>
+                <button class="btn btn-xs" @click="openDevEditor()" :disabled="taskLocked" title="添加一台设备">+ 添加</button>
+              </div>
+              <div class="dev-list">
+                <div
+                  v-for="d in devList"
+                  :key="d.id"
+                  class="dev-card"
+                  :class="{ 'is-active': d.id === devSelectedId, 'is-connected': d.connected }"
+                  @click="selectDev(d)"
+                  @dblclick="openDevEditor(d)"
+                  :title="d.id === devSelectedId ? '当前选中的设备（双击编辑）' : '点击选中，双击编辑'"
+                >
+                  <span class="conn-dot" :class="{ 'is-on': d.connected, 'is-connecting': d.connecting }"></span>
+                  <div class="dev-card__text">
+                    <span class="dev-card__name truncate">{{ d.name }}</span>
+                    <span class="dev-card__addr mono truncate">{{ d.kind === 'ssh' ? 'SSH' : 'Serial' }} · {{ d.address }}</span>
+                  </div>
+                  <button
+                    class="switch switch--mini dev-switch"
+                    :class="{ 'is-on': d.connected || d.connecting }"
+                    :disabled="taskLocked"
+                    @click.stop="toggleDevConnect(d)"
+                    :title="d.connected ? '断开' : '连接'"
+                  ><span class="switch-knob"><span></span></span></button>
+                </div>
+                <div v-if="devList.length === 0" class="dev-empty">
+                  还没有设备。点「+ 添加」新建一台——串口或 SSH。
                 </div>
               </div>
-
-              <!-- 波特率 Baud Rate：典型值下拉，与数据位/停止位同款控件 -->
-              <div class="field-row">
-                <label class="field-label">波特率</label>
-                <div class="field-wrap">
-                  <button @click="!isConnected && (showBaudDropdown = !showBaudDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
-                    <span class="mono">{{ baudRate }}</span>
-                    <svg class="chev" :class="{ 'is-open': showBaudDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                  </button>
-                  <div v-if="showBaudDropdown && !isConnected" @click="showBaudDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                  <Transition name="slide-fade">
-                    <div v-if="showBaudDropdown && !isConnected" class="menu">
-                      <button v-for="b in baudMenuOptions" :key="b" @click="baudRate = b; showBaudDropdown = false" class="menu-item" :class="{ 'is-on': baudRate === b }">
-                        <span class="mono">{{ b }}</span>
-                        <span v-if="baudRate === b" class="menu-tick">✓</span>
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
-              </div>
-
-              <!-- 数据位 Data Bits -->
-              <div class="field-row">
-                <label class="field-label">数据位</label>
-                <div class="field-wrap">
-                  <button @click="!isConnected && (showDataBitsDropdown = !showDataBitsDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
-                    <span>{{ dataBits }}</span>
-                    <svg class="chev" :class="{ 'is-open': showDataBitsDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                  </button>
-                  <div v-if="showDataBitsDropdown && !isConnected" @click="showDataBitsDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                  <Transition name="slide-fade">
-                    <div v-if="showDataBitsDropdown && !isConnected" class="menu">
-                      <button v-for="opt in dataBitsOptions" :key="opt" @click="dataBits = opt; showDataBitsDropdown = false" class="menu-item" :class="{ 'is-on': dataBits === opt }">
-                        <span>{{ opt }}</span>
-                        <span v-if="dataBits === opt" class="menu-tick">✓</span>
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
-              </div>
-
-              <!-- 停止位 Stop Bits -->
-              <div class="field-row">
-                <label class="field-label">停止位</label>
-                <div class="field-wrap">
-                  <button @click="!isConnected && (showStopBitsDropdown = !showStopBitsDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
-                    <span>{{ stopBits }}</span>
-                    <svg class="chev" :class="{ 'is-open': showStopBitsDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                  </button>
-                  <div v-if="showStopBitsDropdown && !isConnected" @click="showStopBitsDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                  <Transition name="slide-fade">
-                    <div v-if="showStopBitsDropdown && !isConnected" class="menu">
-                      <button v-for="opt in stopBitsOptions" :key="opt" @click="stopBits = opt; showStopBitsDropdown = false" class="menu-item" :class="{ 'is-on': stopBits === opt }">
-                        <span>{{ opt }}</span>
-                        <span v-if="stopBits === opt" class="menu-tick">✓</span>
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
-              </div>
-
-              <!-- 校验位 Parity -->
-              <div class="field-row">
-                <label class="field-label">校验位</label>
-                <div class="field-wrap">
-                  <button @click="!isConnected && (showParityDropdown = !showParityDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
-                    <span>{{ parity }}</span>
-                    <svg class="chev" :class="{ 'is-open': showParityDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                  </button>
-                  <div v-if="showParityDropdown && !isConnected" @click="showParityDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                  <Transition name="slide-fade">
-                    <div v-if="showParityDropdown && !isConnected" class="menu">
-                      <button v-for="opt in parityOptions" :key="opt.value" @click="parity = opt.value; showParityDropdown = false" class="menu-item" :class="{ 'is-on': parity === opt.value }">
-                        <span>{{ opt.label }}</span>
-                        <span v-if="parity === opt.value" class="menu-tick">✓</span>
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
+              <div class="hint-line">
+                每台设备独立连接、各自缓存输出；双击卡片可以改名、换端口或删除。
               </div>
 
               <!-- 显示选项：Hex 显示 / 自动滚屏 -->
@@ -2792,7 +2954,6 @@ const writeNote = (text: string, color = 32) => {
               </div>
             </div>
 
-            <!-- Network Settings -->
             <div v-else-if="mode === 'NETWORK'" key="NETWORK" class="field-stack">
               <div class="seg seg--sub">
                 <button v-for="opt in netModeTabs" :key="opt.key" @click="switchNetMode(opt.key)" :class="{ 'is-on': netMode === opt.key }">
@@ -2931,8 +3092,8 @@ const writeNote = (text: string, color = 32) => {
         </section>
       </div>
 
-      <!-- 连接：固定在左栏底部，始终可达 -->
-      <div v-if="mode !== 'TASK'" class="rail-foot">
+      <!-- 连接：固定在左栏底部，始终可达；DEVICE 页每台设备有自己的开关，这里只在 NETWORK 下出现 -->
+      <div v-if="mode === 'NETWORK'" class="rail-foot">
         <button @click="toggleConnection" :disabled="taskLocked" class="btn btn-primary btn-connect" :class="{ 'is-connected': isConnected, 'is-disabled': taskLocked }" :title="taskLocked ? '任务运行中，先停止任务再断开连接' : ''">
           <span v-if="!isConnected" class="dot dot--pulse"></span>
           <span>{{ isConnected ? '断开' : '连接' }}</span>
@@ -2947,6 +3108,13 @@ const writeNote = (text: string, color = 32) => {
           <div class="bar-group">
             <span class="eyebrow">RX monitor</span>
             <span class="count-pill mono">{{ rxCount }} Bytes</span>
+            <span
+              v-if="mode === 'DEVICE' && devSelected"
+              class="dev-pill"
+              :class="{ 'is-on': devSelected.connected }"
+              :title="devSelected.connected ? '当前显示这台设备的输出' : '这台设备未连接'"
+            >{{ devSelected.name }}</span>
+            <span v-else-if="mode === 'TASK' && canStartTask" class="dev-pill is-on">任务：{{ devConnectedCount }} 台设备</span>
             <div class="rx-search" :class="{ 'is-open': rxSearchOpen }">
               <button
                 class="icon-btn rx-search-btn"
@@ -3551,6 +3719,103 @@ const writeNote = (text: string, color = 32) => {
 
     <!-- 自定义弹窗 (Modal) -->
     <Transition name="modal-fade">
+      <!-- DEVICE：编辑设备（双击卡片或「+ 添加」打开） -->
+      <div v-if="devModalOpen && devDraft" class="modal-backdrop">
+        <div class="modal modal--device" @click.stop>
+          <div class="modal-head">
+            <div class="modal-title">{{ devDraftIsNew ? '添加设备' : '编辑设备' }}</div>
+            <button @click="closeDevEditor" class="modal-x" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+          </div>
+          <div class="modal-body">
+            <div class="field-row">
+              <label class="field-label">名称</label>
+              <div class="field-wrap"><input v-model="devDraft.name" class="field" maxlength="24" placeholder="板卡 A"></div>
+            </div>
+            <div class="field-row">
+              <label class="field-label">类型</label>
+              <div class="field-wrap">
+                <div class="seg seg--xs seg--fill">
+                  <button :class="{ 'is-on': devDraft.kind === 'serial' }" @click="devDraft.kind = 'serial'">串口</button>
+                  <button :class="{ 'is-on': devDraft.kind === 'ssh' }" @click="devDraft.kind = 'ssh'">SSH</button>
+                </div>
+              </div>
+            </div>
+
+            <template v-if="devDraft.kind === 'serial'">
+              <div class="field-row">
+                <label class="field-label">端口</label>
+                <div class="field-wrap">
+                  <select v-model="devDraft.port" class="field">
+                    <option value="">选择端口</option>
+                    <option v-for="p in portList" :key="p" :value="p">{{ p }}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">波特率</label>
+                <div class="field-wrap">
+                  <select v-model.number="devDraft.baudRate" class="field mono">
+                    <option v-for="b in baudOptions" :key="b" :value="b">{{ b }}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">数据位</label>
+                <div class="field-wrap">
+                  <select v-model.number="devDraft.dataBits" class="field">
+                    <option v-for="opt in [5, 6, 7, 8]" :key="opt" :value="opt">{{ opt }}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">停止位</label>
+                <div class="field-wrap">
+                  <select v-model.number="devDraft.stopBits" class="field">
+                    <option :value="1">1</option>
+                    <option :value="2">2</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">校验位</label>
+                <div class="field-wrap">
+                  <select v-model="devDraft.parity" class="field">
+                    <option v-for="opt in parityOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                  </select>
+                </div>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="field-row">
+                <label class="field-label">IP / 主机名</label>
+                <div class="field-wrap"><input v-model="devDraft.host" class="field mono" placeholder="192.168.1.50"></div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">端口</label>
+                <div class="field-wrap"><input v-model.number="devDraft.sshPort" class="field mono" placeholder="22"></div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">用户名</label>
+                <div class="field-wrap"><input v-model="devDraft.user" class="field mono" placeholder="root"></div>
+              </div>
+              <div class="field-row">
+                <label class="field-label">密码</label>
+                <div class="field-wrap"><input v-model="devDraft.password" type="password" class="field mono" placeholder="登录密码"></div>
+              </div>
+            </template>
+
+            <p v-if="devErr" class="err-line">{{ devErr }}</p>
+            <p class="hint-line">保存后写进 config\devList.ini；改过连接参数需要重新连接才生效。</p>
+          </div>
+          <div class="modal-foot modal-foot--end">
+            <button v-if="!devDraftIsNew" class="btn btn-danger btn-left" @click="deleteDevDraft">删除</button>
+            <button class="btn" @click="closeDevEditor">取消</button>
+            <button class="btn btn-primary" @click="saveDevDraft">保存</button>
+          </div>
+        </div>
+      </div>
+
       <div v-if="modal.show" class="modal-backdrop">
         <div class="modal modal--msg" @click.stop>
           <div class="modal-head">
@@ -3866,6 +4131,30 @@ const writeNote = (text: string, color = 32) => {
 .seg--sub > button { letter-spacing: 0.06em; }
 .seg--xs { flex: none; height: 24px; padding: 2px; gap: 1px; border-radius: 6px; }
 .seg--xs > button { height: 18px; padding: 0 8px; font-size: 9.5px; letter-spacing: 0.08em; }
+.seg--fill { flex: 1 1 auto; }
+.seg--fill > button { flex: 1 1 0; }
+
+/* DEVICE 页：设备卡片列表 */
+.dev-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.dev-list { display: flex; flex-direction: column; gap: 6px; }
+.dev-card {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 8px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--card);
+  cursor: pointer; transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.dev-card:hover { border-color: var(--line-strong, var(--line)); transform: translateY(-1px); }
+.dev-card.is-active { border-color: var(--accent); background: var(--accent-soft, var(--hover)); }
+.dev-card.is-connected .dev-card__name { color: var(--text-main); }
+.dev-card__text { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 1px; }
+.dev-card__name { font-size: 11.5px; color: var(--text-sub); }
+.dev-card__addr { font-size: 9.5px; color: var(--text-dim, var(--text-sub)); }
+.dev-empty { padding: 14px 10px; border: 1px dashed var(--line); border-radius: 7px; font-size: 10.5px; color: var(--text-sub); line-height: 1.5; }
+.dev-switch { flex: none; }
+.conn-dot.is-connecting { background: var(--accent); animation: dev-blink 0.9s ease-in-out infinite; }
+@keyframes dev-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.modal--device { width: 380px; }
+.btn-left { margin-right: auto; }
 
 .panel {
   background: var(--card);
@@ -4406,6 +4695,28 @@ const writeNote = (text: string, color = 32) => {
   color: var(--text-sub);
   background: var(--hover);
   border: 1px solid var(--line);
+}
+
+/* 当前正在看的设备（DEVICE 页）/ 本轮参与的设备数（TASK 页） */
+.dev-pill {
+  flex: none;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--text-sub);
+  border: 1px solid var(--line);
+  background: var(--hover);
+}
+
+.dev-pill.is-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 /* 接收日志搜索：放大镜在「N Bytes」右边，展开后就地输入，命中计数与上一个/下一个跟在输入框后 */
 .rx-search { display: flex; align-items: center; gap: 4px; min-width: 0; }

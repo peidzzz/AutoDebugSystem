@@ -153,3 +153,47 @@ export function StopTask() {
 export function SaveUIBackground(arg1) {
   return window['go']['main']['App']['SaveUIBackground'](arg1);
 }
+
+export function GetDeviceConfigs() {
+  return window['go']['main']['App']['GetDeviceConfigs']();
+}
+
+export function SaveDevices(arg1) {
+  return window['go']['main']['App']['SaveDevices'](arg1);
+}
+
+export function GetDevicesPath() {
+  return window['go']['main']['App']['GetDevicesPath']();
+}
+
+export function GetDevices() {
+  return window['go']['main']['App']['GetDevices']();
+}
+
+export function DeviceConnect(arg1) {
+  return window['go']['main']['App']['DeviceConnect'](arg1);
+}
+
+export function DeviceDisconnect(arg1) {
+  return window['go']['main']['App']['DeviceDisconnect'](arg1);
+}
+
+export function DeviceSelect(arg1) {
+  return window['go']['main']['App']['DeviceSelect'](arg1);
+}
+
+export function GetSelectedDevice() {
+  return window['go']['main']['App']['GetSelectedDevice']();
+}
+
+export function GetDeviceBuffer(arg1) {
+  return window['go']['main']['App']['GetDeviceBuffer'](arg1);
+}
+
+export function ClearDeviceBuffer(arg1) {
+  return window['go']['main']['App']['ClearDeviceBuffer'](arg1);
+}
+
+export function DeviceSend(arg1, arg2) {
+  return window['go']['main']['App']['DeviceSend'](arg1, arg2);
+}
