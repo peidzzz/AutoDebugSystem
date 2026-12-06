@@ -63,11 +63,11 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
 
 ## 二、上位机 `SerialMateX`
 
-基于 **Wails v2 + Go + Vue 3** 的桌面工具（前端为单文件 `frontend/src/App.vue`），左侧配置、中间收发、右侧命令面板：
+基于 **Wails v2 + Go + Vue 3** 的桌面工具（前端为单文件 `frontend/src/App.vue`），窗口标题为 `SerialMateX --MakeConcept`，左侧配置、中间收发、右侧命令面板：
 
-* **SERIAL**：串口参数（端口 / 波特率 / 数据位 / 停止位 / 校验位）、Hex 显示、自动滚屏；
+* **DEVICE**：多设备页，竖向列出 `devices.ini` 里的设备。每台可选**串口**（端口 / 波特率 / 数据位 / 停止位 / 校验位）或 **SSH**（IP / 端口 / 用户名 / 密码，登录后是常驻的 Linux 交互 shell）。开关只连/断这一台，双击卡片改名字与参数；选中哪台，RX MONITOR 就显示哪台的输出，并把它缓冲区里的历史整体回放（每台 8 MiB）；标题栏里带当前设备名的 pill；
 * **NETWORK**（左上角 `≡` 菜单）：TCP Client / TCP Server / UDP；
-* **RX MONITOR**：终端视图（xterm.js，回滚 5000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、方向键 / `PgUp` / `PgDn` / `Esc` 原样转发转义序列（由下位机解释）、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；「N Bytes」右边的放大镜用来搜接收日志——输入即跳到第一处命中（全部命中高亮），`Enter` / `Shift+Enter` 前后翻，`Esc` 收起；
+* **RX MONITOR**：终端视图（xterm.js，回滚 50000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、方向键 / `PgUp` / `PgDn` / `Esc` 原样转发转义序列（由下位机解释）、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；「N Bytes」右边的放大镜用来搜接收日志——输入即跳到第一处命中（全部命中高亮），`Enter` / `Shift+Enter` 前后翻，`Esc` 收起；
 * **窗口**：启动与最小尺寸均为 1280×820——终端至少要 80 列才能正确显示 `minicom` 这类全屏程序，再窄就会折行；
 * **TX EDITOR**：单行输入、回车发送、`↑/↓` 历史，底部细长按钮展开 / 收起；
 * **AUTO CMD**（右侧栏）：
@@ -80,8 +80,9 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
   * 供电设备（来自 `pwr_dev.ini`，可在弹窗里增删改：设备名 / COM 口 / PWR-ON / PWR-OFF 十六进制序列）；
   * 开关：`保存日志`、`初始状态`、`异常暂停`；参数：`运行时间` / `间隔时间` / `运行次数`（点击数字弹窗修改，实时写 `task_config.ini`）；
   * 启动后按“上电 → 逐条执行命令（RX 等匹配、TX 发送、按数字延时）→ 运行时间到掉电 → 等待间隔时间 → 下一轮”循环，共跑 `运行次数` 轮；
+  * 任务会同时驱动 DEVICE 页里**所有已连接的设备**（每台独立判定）：只要有一台没通过且勾了 `异常暂停`，就停下保留现场，暂停原因里带设备名；
   * **TASK STATUS** 实时显示：当前轮次、正常次数、电源状态、`N 秒后上电/掉电`、当前电流；
-  * `保存日志` 会把上电/掉电标识（`*` 包围）与被测设备串口内容写入 `DEBUGLOG_YYYY-MM-DD_HH-MM-SS.log`，写入即关闭，文件不被独占；
+  * `保存日志` 会把上电/掉电标识（`*` 包围）与被测设备串口内容写入 `DEBUGLOG_YYYY-MM-DD_HH-MM-SS.log`（多台设备时每台各写 `DEBUGLOG_<时间戳>_<设备名>.log`，任务总结也写在各自的日志末尾），写入即关闭，文件不被独占；
 * **一键换肤**（标题右侧图层图标）：内置 6 套外观，默认 `Spatial`：
 
 | 皮肤 | 风格 |
@@ -128,7 +129,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.0.5.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.0.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -180,13 +181,13 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 ```powershell
 # 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
 powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
-# 产出 SerialMateX\build\bin\SerialMateX-v0.0.5.exe
+# 产出 SerialMateX\build\bin\SerialMateX-v0.1.0.exe
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
 * 图标 / 清单 / 版本资源由仓库里已提交的 `SerialMateX-res.syso` 提供；Go 1.27 下 `wails build` 会报 `internal error: package "bytes" without types was imported`，所以脚本直接调 `go build -tags desktop,production -ldflags "-w -s -H windowsgui"`（照抄 `wails build` 的生产构建参数）。**别省掉这些参数**：不带标签编出来的 exe 只会弹一句「Wails applications will not build without the correct build tags」；
 * 有可用的 Wails CLI 时也可以 `cd SerialMateX && wails build`，但产出是 `build/bin/SerialMateX.exe`，文件名不带版本号；
-* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；资源管理器里看到的文件版本（`0.0.5.0`）由 syso 提供，`build.ps1` 每次编译都会先跑 `tools/gensyso` 重新读 main.go 生成 syso，不用手改；
+* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；资源管理器里看到的文件版本（`0.1.0.0`）由 syso 提供，`build.ps1` 每次编译都会先跑 `tools/gensyso` 重新读 main.go 生成 syso，不用手改；
 * 首次构建会自动 `npm install` 与 `vue-tsc` 类型检查；改了 Go 侧导出方法后先 `wails generate module` 重新生成 `frontend/wailsjs/**` 绑定；
 * 只发布 Windows 版：`.github/workflows/build-release.yml` 只保留 `windows-latest` 一个 job，macOS / Linux 的安装包与 `packaging/` 已移除。
 

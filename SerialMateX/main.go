@@ -9,7 +9,7 @@ import (
 )
 
 // Version is the current application version（界面「关于」与检查更新都用它）
-const Version = "v0.0.5"
+const Version = "v0.1.0"
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -32,7 +32,7 @@ func main() {
 
 	// Create application with options
 	err := wails.Run(&options.App{
-		Title:  "SerialMateX",
+		Title:  "SerialMateX --MakeConcept",
 		Width:  1280,
 		Height: 820,
 		// 窗口最小尺寸：左右栏各 288px + 中间栏最小 576px（左侧栏的 2 倍）；
