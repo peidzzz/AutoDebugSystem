@@ -21,6 +21,7 @@ type TaskConfig struct {
 	RunCount      int    `json:"runCount"`      // 运行次数（次）
 	PingEnable    bool   `json:"pingEnable"`    // PING 检测（每轮命令跑完后 ping 目标地址）
 	PingIP        string `json:"pingIP"`        // PING 目标地址（IPv4）
+	ShowNotes     bool   `json:"showNotes"`     // RX 标题栏的「标记 / 干净」：开 = 显示标记行，关 = 只留设备原始输出
 }
 
 const taskCfgFileName = "task_config.ini"
@@ -46,6 +47,7 @@ const taskCfgTemplate = `; SerialMateX 任务参数配置（TASK 页）
 ; RunCount     = 运行次数（次）
 ; PingEnable   = PING 检测 0/1
 ; PingIP       = PING 目标地址（IPv4）
+; ShowNotes    = 标记 / 干净 0/1（0 = 干净，只显示设备原始输出；1 = 显示 TX / 命中 / 使能标记行）
 
 [Task]
 SaveLog=0
@@ -58,6 +60,7 @@ DelaySeconds=1
 RunCount=1
 PingEnable=0
 PingIP=
+ShowNotes=0
 `
 
 // TaskCfgPath 返回 task_config.ini 的绝对路径（与可执行文件同目录）；
@@ -140,6 +143,9 @@ func (a *App) GetTaskConfig() TaskConfig {
 			cfg.PingEnable = parseBoolValue(value)
 		case "PINGIP", "PINGADDR", "PINGADDRESS", "PINGTARGET":
 			cfg.PingIP = value
+		case "SHOWNOTES", "NOTES", "SHOWMARKERS", "标记":
+			// 缺省是「干净」：老配置里没有这个键时，接收区只显示设备原始输出
+			cfg.ShowNotes = parseBoolValue(value)
 		}
 	}
 	// 当前版本“保存功耗”固定为关（界面已置灰），旧配置里的 1 也按 0 处理
@@ -175,7 +181,8 @@ func (a *App) SaveTaskConfig(cfg TaskConfig) error {
 	sb.WriteString("; DelaySeconds = 间隔时间（秒）\n")
 	sb.WriteString("; RunCount     = 运行次数（次）\n")
 	sb.WriteString("; PingEnable   = PING 检测 0/1\n")
-	sb.WriteString("; PingIP       = PING 目标地址（IPv4）\n\n")
+	sb.WriteString("; PingIP       = PING 目标地址（IPv4）\n")
+	sb.WriteString("; ShowNotes    = 标记 / 干净 0/1（0 = 干净，1 = 显示 TX / 命中 / 使能标记行）\n\n")
 	sb.WriteString("[Task]\n")
 	sb.WriteString("SaveLog=" + boolText(cfg.SaveLog) + "\n")
 	// 当前版本“保存功耗”固定为关（界面已置灰）
@@ -188,6 +195,7 @@ func (a *App) SaveTaskConfig(cfg TaskConfig) error {
 	sb.WriteString("RunCount=" + strconv.Itoa(runs) + "\n")
 	sb.WriteString("PingEnable=" + boolText(cfg.PingEnable) + "\n")
 	sb.WriteString("PingIP=" + pingIP + "\n")
+	sb.WriteString("ShowNotes=" + boolText(cfg.ShowNotes) + "\n")
 
 	return writeFileAtomic(path, sb.String())
 }
@@ -212,6 +220,8 @@ func defaultTaskConfig() TaskConfig {
 		WaitSeconds:  defaultWaitSeconds,
 		DelaySeconds: defaultDelaySeconds,
 		RunCount:     defaultRunCount,
+		// 标记 / 干净缺省为「干净」：接收区只留设备原始输出，需要对照标记时再打开
+		ShowNotes: false,
 	}
 }
 

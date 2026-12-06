@@ -67,7 +67,7 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
 
 * **DEVICE**：多设备页，竖向列出 `devices.ini` 里的设备。每台可选**串口**（端口 / 波特率 / 数据位 / 停止位 / 校验位）或 **SSH**（IP / 端口 / 用户名 / 密码，登录后是常驻的 Linux 交互 shell）。开关只连/断这一台，双击卡片改名字与参数；选中哪台，RX MONITOR 就显示哪台的输出，并把它缓冲区里的历史整体回放（每台 8 MiB）；标题栏里带当前设备名的 pill；
 * **NETWORK**（左上角 `≡` 菜单）：TCP Client / TCP Server / UDP；
-* **RX MONITOR**：终端视图（xterm.js，回滚 50000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、方向键 / `PgUp` / `PgDn` / `Esc` 原样转发转义序列（由下位机解释）、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；「N Bytes」右边的放大镜用来搜接收日志——输入即跳到第一处命中（全部命中高亮），`Enter` / `Shift+Enter` 前后翻，`Esc` 收起；
+* **RX MONITOR**：终端视图（xterm.js，回滚 50000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、方向键 / `PgUp` / `PgDn` / `Esc` 原样转发转义序列（由下位机解释）、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；「N Bytes」右边的放大镜用来搜接收日志——输入即跳到第一处命中（全部命中高亮），`Enter` / `Shift+Enter` 前后翻，`Esc` 收起；标题栏右侧的「标记 / 干净」开关控制是否显示 TX / 命中 / 使能这些标记行——**默认干净**（只留设备原始输出），切换后状态写进 `task_config.ini` 的 `ShowNotes`，重启后保持；
 * **窗口**：启动与最小尺寸均为 1280×820——终端至少要 80 列才能正确显示 `minicom` 这类全屏程序，再窄就会折行；
 * **TX EDITOR**：单行输入、回车发送、`↑/↓` 历史，底部细长按钮展开 / 收起；
 * **AUTO CMD**（右侧栏）：
@@ -131,7 +131,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.3.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.4.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -183,13 +183,13 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 ```powershell
 # 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
 powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
-# 产出 SerialMateX\build\bin\SerialMateX-v0.1.3.exe
+# 产出 SerialMateX\build\bin\SerialMateX-v0.1.4.exe
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
 * 图标 / 清单 / 版本资源由仓库里已提交的 `SerialMateX-res.syso` 提供；Go 1.27 下 `wails build` 会报 `internal error: package "bytes" without types was imported`，所以脚本直接调 `go build -tags desktop,production -ldflags "-w -s -H windowsgui"`（照抄 `wails build` 的生产构建参数）。**别省掉这些参数**：不带标签编出来的 exe 只会弹一句「Wails applications will not build without the correct build tags」；
 * 有可用的 Wails CLI 时也可以 `cd SerialMateX && wails build`，但产出是 `build/bin/SerialMateX.exe`，文件名不带版本号；
-* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；资源管理器里看到的文件版本（`0.1.3.0`）由 syso 提供，`build.ps1` 每次编译都会先跑 `tools/gensyso` 重新读 main.go 生成 syso，不用手改；
+* 改版本号只改 `SerialMateX/main.go` 的 `const Version`，exe 文件名随之变化；资源管理器里看到的文件版本（`0.1.4.0`）由 syso 提供，`build.ps1` 每次编译都会先跑 `tools/gensyso` 重新读 main.go 生成 syso，不用手改；
 * 首次构建会自动 `npm install` 与 `vue-tsc` 类型检查；改了 Go 侧导出方法后先 `wails generate module` 重新生成 `frontend/wailsjs/**` 绑定；
 * 只发布 Windows 版：`.github/workflows/build-release.yml` 只保留 `windows-latest` 一个 job，macOS / Linux 的安装包与 `packaging/` 已移除。
 

@@ -92,6 +92,46 @@ func TestTaskConfigClamps(t *testing.T) {
 	}
 }
 
+// TestTaskConfigShowNotesDefaultsClean 验证「标记 / 干净」的缺省是干净：
+// 老配置里没有 ShowNotes 这一行时也必须读成 false，且保存后能原样读写。
+func TestTaskConfigShowNotesDefaultsClean(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SERIALMATEX_TASKCFG_DIR", dir)
+
+	// 老配置：没有 ShowNotes 键
+	old := "[Task]\nCmdTest=1\nWaitSeconds=5\n"
+	if err := os.WriteFile(filepath.Join(dir, taskCfgFileName), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	if cfg := app.GetTaskConfig(); cfg.ShowNotes {
+		t.Fatalf("老配置缺 ShowNotes 时应为干净（false），got %+v", cfg)
+	}
+
+	// 勾上标记后落盘，重新读取应为 true，且文件里有可读的 ShowNotes=1
+	if err := app.SaveTaskConfig(TaskConfig{ShowNotes: true, WaitSeconds: 5, DelaySeconds: 1, RunCount: 1}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if cfg := app.GetTaskConfig(); !cfg.ShowNotes {
+		t.Fatalf("ShowNotes 应为 true，got %+v", cfg)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, taskCfgFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsAll(string(raw), "ShowNotes=1") {
+		t.Errorf("配置文件里缺少 ShowNotes=1:\n%s", raw)
+	}
+
+	// 再关掉，读回来必须是 false
+	if err := app.SaveTaskConfig(TaskConfig{ShowNotes: false, WaitSeconds: 5, DelaySeconds: 1, RunCount: 1}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if cfg := app.GetTaskConfig(); cfg.ShowNotes {
+		t.Fatalf("关掉后应为 false，got %+v", cfg)
+	}
+}
+
 func containsAll(text string, parts ...string) bool {
 	for _, part := range parts {
 		found := false

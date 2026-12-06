@@ -129,6 +129,10 @@ export class DeviceConfig {
 	    waitSeconds: number;
 	    delaySeconds: number;
 	    runCount: number;
+	    pingEnable: boolean;
+	    pingIP: string;
+	    cmdTest: boolean;
+	    showNotes: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new TaskConfig(source);
@@ -143,6 +147,10 @@ export class DeviceConfig {
 	        this.waitSeconds = source["waitSeconds"];
 	        this.delaySeconds = source["delaySeconds"];
 	        this.runCount = source["runCount"];
+	        this.pingEnable = source["pingEnable"];
+	        this.pingIP = source["pingIP"];
+	        this.cmdTest = source["cmdTest"];
+	        this.showNotes = source["showNotes"];
 	    }
 	}
 	export class TaskRunOptions {

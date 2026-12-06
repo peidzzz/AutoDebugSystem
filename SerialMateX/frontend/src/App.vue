@@ -355,8 +355,10 @@ interface TaskConfigModel {
   pingIP: string;
   // 命令测试：关掉后每轮只上下电，不按 AUTO CMD 收发
   cmdTest: boolean;
+  // 标记 / 干净：开 = 接收区显示 TX / 命中 / 使能标记行，关 = 只留设备原始输出
+  showNotes: boolean;
 }
-const taskConfig = ref<TaskConfigModel>({ saveLog: false, savePower: false, initialState: false, abnormalPause: false, waitSeconds: 5, delaySeconds: 1, runCount: 1, pingEnable: false, pingIP: '', cmdTest: true });
+const taskConfig = ref<TaskConfigModel>({ saveLog: false, savePower: false, initialState: false, abnormalPause: false, waitSeconds: 5, delaySeconds: 1, runCount: 1, pingEnable: false, pingIP: '', cmdTest: true, showNotes: false });
 const taskCfgPath = ref('');
 
 // TASK STATUS：运行时的实时状态（当前轮次 / 电源状态 / 当前电流）
@@ -431,7 +433,9 @@ const loadTaskConfig = async () => {
         pingEnable: !!(cfg as any).pingEnable,
         pingIP: String((cfg as any).pingIP ?? ''),
         // 老配置里没有这个键：缺省按「开」处理，行为与升级前一致
-        cmdTest: (cfg as any).cmdTest === undefined ? true : !!(cfg as any).cmdTest
+        cmdTest: (cfg as any).cmdTest === undefined ? true : !!(cfg as any).cmdTest,
+        // 老配置里没有 ShowNotes：缺省是「干净」，只显示设备原始输出
+        showNotes: !!(cfg as any).showNotes
       };
       lastSavedPingIP.value = taskConfig.value.pingIP;
     }
@@ -2791,7 +2795,14 @@ const writeTermBytes = (bytes: number[]) => {
 
 // 会话标记行（TX / RX 命中 / PWR）：暗色小字，前后换行保证不接在设备半行后面。
 // 关闭后终端只剩设备原始输出，拿去对照设备屏幕时更干净。
-const showNotes = ref(true);
+// 状态存进 task_config.ini 的 ShowNotes（缺省干净），切换即落盘，重启后保持。
+const showNotes = computed({
+  get: () => taskConfig.value.showNotes,
+  set: (value: boolean) => {
+    taskConfig.value.showNotes = value;
+    void persistTaskConfig();
+  }
+});
 const writeNote = (text: string, color = 32) => {
   if (!term || !showNotes.value) return;
   // 备用屏（minicom 这类全屏程序）里插标记会滚动整屏、把 TUI 顶乱，直接跳过
