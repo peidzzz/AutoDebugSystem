@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -156,12 +157,37 @@ func TestSyncDeviceSessionsKeepsExisting(t *testing.T) {
 		t.Fatal("同 ID 设备改名不应断开连接")
 	}
 }
-// 卡片上串口设备要连波特率一起显示，SSH 设备显示 用户@主机:端口。
+// 卡片第二行是地址，第三行是帧格式 / 登录密码。
 func TestDeviceAddressShowsSerialBaud(t *testing.T) {
-	if got := deviceAddress(DeviceConfig{Kind: DeviceSerial, Port: "COM7", BaudRate: 921600}); got != "COM7 921600" {
-		t.Fatalf("串口地址 = %q, want %q", got, "COM7 921600")
+	if got := deviceAddress(DeviceConfig{Kind: DeviceSerial, Port: "COM7", BaudRate: 921600}); got != "COM7" {
+		t.Fatalf("串口地址 = %q, want %q", got, "COM7")
 	}
 	if got := deviceAddress(DeviceConfig{Kind: DeviceSSH, User: "root", Host: "10.0.0.2", SSHPort: 22}); got != "root@10.0.0.2:22" {
 		t.Fatalf("SSH 地址 = %q", got)
+	}
+	if got := deviceDetail(DeviceConfig{Kind: DeviceSerial, BaudRate: 115200, StopBits: 1, Parity: "N"}); got != "115200 · 停止位 1 · 校验 无" {
+		t.Fatalf("串口详情 = %q", got)
+	}
+	if got := deviceDetail(DeviceConfig{Kind: DeviceSerial, BaudRate: 9600, StopBits: 2, Parity: "E"}); got != "9600 · 停止位 2 · 校验 偶" {
+		t.Fatalf("串口详情 = %q", got)
+	}
+	if got := deviceDetail(DeviceConfig{Kind: DeviceSSH, Password: "secret"}); got != "密码 secret" {
+		t.Fatalf("SSH 详情 = %q", got)
+	}
+}
+
+// 串口被占用时要给出好懂的提示，而不是原生的 Access is denied。
+func TestSerialPortBusyDetection(t *testing.T) {
+	if !serialPortBusy(errors.New("Access is denied.")) {
+		t.Fatal("应识别 Access is denied")
+	}
+	if !serialPortBusy(errors.New("打开 COM3 失败：拒绝访问。")) {
+		t.Fatal("应识别 拒绝访问")
+	}
+	if serialPortBusy(errors.New("The system cannot find the file specified.")) {
+		t.Fatal("文件不存在不应算被占用")
+	}
+	if serialPortBusy(nil) {
+		t.Fatal("nil 不应算被占用")
 	}
 }

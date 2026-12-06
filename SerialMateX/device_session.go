@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -26,6 +27,8 @@ type DeviceInfo struct {
 	Connecting  bool       `json:"connecting"`
 	BufferBytes int        `json:"bufferBytes"`
 	Active      bool       `json:"active"` // 是否参与当前运行中的任务
+	Detail      string     `json:"detail"` // 卡片第三行：串口是 波特率/停止位/校验位，SSH 是登录密码
+	Error       string     `json:"error"`  // 最近一次连接失败的原因，连上后清空
 }
 
 // openDeviceTransport 打开一台设备的字节流。串口直接返回 serial.Port；
@@ -37,11 +40,32 @@ var openDeviceTransport = func(cfg DeviceConfig) (io.ReadWriteCloser, error) {
 	}
 	port, err := serial.Open(cfg.Port, buildSerialMode(cfg.BaudRate, cfg.DataBits, cfg.StopBits, cfg.Parity))
 	if err != nil {
-		return nil, err
+		if serialPortBusy(err) {
+			// 这种错最常见：串口助手/minicom/另一个 SerialMateX 还占着口，
+			// 直接把“被占用”说清楚，比原生的 Access is denied 好懂。
+			return nil, fmt.Errorf("串口 %s 被占用：可能被其他程序（串口助手 / minicom / 另一个 SerialMateX）打开着", cfg.Port)
+		}
+		return nil, fmt.Errorf("打开串口 %s 失败：%v", cfg.Port, err)
 	}
 	_ = port.SetDTR(true)
 	_ = port.SetRTS(true)
 	return port, nil
+}
+
+// serialPortBusy 判断打开串口失败是不是“口被别的程序占了”。
+// Windows 上是 ERROR_ACCESS_DENIED（Access is denied / 拒绝访问）；
+// 有些驱动/适配器会返回 ERROR_SHARING_VIOLATION 或 “busy / in use”。
+func serialPortBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, key := range []string{"access is denied", "拒绝访问", "sharing violation", "正在使用", "busy", "in use", "已被占用"} {
+		if strings.Contains(msg, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // deviceSession 是一台被测设备的连接与接收状态。
@@ -85,6 +109,8 @@ func (s *deviceSession) info() DeviceInfo {
 		Connecting:  s.connecting,
 		BufferBytes: s.ring.Len(),
 		Active:      s.connected,
+		Detail:      deviceDetail(s.cfg),
+		Error:       s.lastErr,
 	}
 }
 
@@ -93,8 +119,44 @@ func deviceAddress(cfg DeviceConfig) string {
 	if cfg.Kind == DeviceSSH {
 		return fmt.Sprintf("%s@%s:%d", cfg.User, cfg.Host, cfg.SSHPort)
 	}
-	// 串口设备把波特率一起显示，卡片上就能看出这台的串口参数
-	return fmt.Sprintf("%s %d", cfg.Port, cfg.BaudRate)
+	return cfg.Port
+}
+
+// deviceDetail 是设备卡片的第三行：串口显示帧格式，SSH 显示登录密码（本地工具，按需求明文显示）。
+func deviceDetail(cfg DeviceConfig) string {
+	if cfg.Kind == DeviceSSH {
+		if cfg.Password == "" {
+			return "密码 未设置"
+		}
+		return "密码 " + cfg.Password
+	}
+	return fmt.Sprintf("%d · 停止位 %s · 校验 %s", cfg.BaudRate, stopBitsLabel(cfg.StopBits), parityLabel(cfg.Parity))
+}
+
+func stopBitsLabel(stop int) string {
+	switch stop {
+	case 15:
+		return "1.5"
+	case 2:
+		return "2"
+	default:
+		return "1"
+	}
+}
+
+func parityLabel(p string) string {
+	switch strings.ToUpper(p) {
+	case "O":
+		return "奇"
+	case "E":
+		return "偶"
+	case "M":
+		return "Mark"
+	case "S":
+		return "Space"
+	default:
+		return "无"
+	}
 }
 
 // sameDeviceConn 判断两份配置的连接参数是否一致：只改名字 / 顺序不需要重连。
@@ -239,6 +301,7 @@ func (a *App) deviceOpenAsync(s *deviceSession, cfg DeviceConfig) {
 	}
 	s.rwc = rwc
 	s.connected = true
+	s.lastErr = ""
 	s.ring.Reset()
 	s.rx.clear()
 	s.mu.Unlock()

@@ -2002,7 +2002,11 @@ onMounted(async () => {
   startProcessingLoop();
 
   // 设备连接状态变化（连接成功/失败/断开）时刷新卡片，不等下一次轮询
-  EventsOn("device-state", () => { void loadDevList(); });
+  EventsOn("device-state", (evt: { id?: string; error?: string } | undefined) => {
+    // 失败原因（典型：串口被别的程序占用）在这里弹一次，用户不用去猜
+    if (evt?.error) showModal('连接失败', evt.error, 'error');
+    void loadDevList();
+  });
 
   // 接收区获焦时的粘贴兜底（见 onDocumentPaste）
   document.addEventListener('paste', onDocumentPaste);
@@ -2923,6 +2927,7 @@ const writeNote = (text: string, color = 32) => {
                   <div class="dev-card__text">
                     <span class="dev-card__name truncate">{{ d.name }}</span>
                     <span class="dev-card__addr mono truncate">{{ d.kind === 'ssh' ? 'SSH' : 'Serial' }} · {{ d.address }}</span>
+                    <span class="dev-card__detail mono truncate">{{ d.detail }}</span>
                   </div>
                   <button
                     class="switch switch--mini dev-switch"
@@ -3800,7 +3805,7 @@ const writeNote = (text: string, color = 32) => {
               </div>
               <div class="field-row">
                 <label class="field-label">密码</label>
-                <div class="field-wrap"><input v-model="devDraft.password" type="password" class="field mono" placeholder="登录密码"></div>
+                <div class="field-wrap"><input v-model="devDraft.password" type="text" autocomplete="off" class="field mono" placeholder="登录密码"></div>
               </div>
             </template>
 
@@ -4137,7 +4142,7 @@ const writeNote = (text: string, color = 32) => {
 .dev-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 /* 设备少时也保留 4 台的高度（4×46 + 3×6 ≈ 200），
    DISPLAY 固定在这一段下面；设备多出来的部分继续往下排，界面拉高才看得到第 5 台起。 */
-.dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 200px; }
+.dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 252px; }
 .dev-card {
   display: flex; align-items: center; gap: 7px;
   padding: 6px 8px; border-radius: 7px;
@@ -4150,6 +4155,8 @@ const writeNote = (text: string, color = 32) => {
 .dev-card__text { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 1px; }
 .dev-card__name { font-size: 11.5px; color: var(--text-sub); }
 .dev-card__addr { font-size: 9.5px; color: var(--text-dim, var(--text-sub)); }
+/* 第三行：串口是 波特率/停止位/校验位，SSH 是登录密码（按需求明文） */
+.dev-card__detail { font-size: 9px; color: var(--text-sub); opacity: 0.85; }
 .dev-empty { padding: 14px 10px; border: 1px dashed var(--line); border-radius: 7px; font-size: 10.5px; color: var(--text-sub); line-height: 1.5; }
 .dev-switch { flex: none; }
 .conn-dot.is-connecting { background: var(--accent); animation: dev-blink 0.9s ease-in-out infinite; }

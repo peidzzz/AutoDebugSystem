@@ -44,6 +44,8 @@ export class DeviceConfig {
     connecting: boolean;
     bufferBytes: number;
     active: boolean;
+    detail: string;
+    error: string;
 
 	    static createFrom(source: any = {}) {
 	        return new DeviceInfo(source);
@@ -59,6 +61,8 @@ export class DeviceConfig {
         this.connecting = source["connecting"];
         this.bufferBytes = source["bufferBytes"];
         this.active = source["active"];
+        this.detail = source["detail"];
+        this.error = source["error"];
 	    }
 	}
 
