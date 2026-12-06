@@ -963,8 +963,9 @@ const cancelAutoCmdDialog = () => {
 
 // 启动 / 停止任务：真正的执行在后端 task.go 里，这里只发起请求并轮询状态
 const taskLocked = computed(() => taskRt.value.running);
-// 只有串口已连接才能启动任务；连接类型是否真的是 SERIAL 由后端 StartTask 再校验一次
-const canStartTask = computed(() => (mode.value === 'DEVICE' ? devConnectedCount.value > 0 : isConnected.value));
+// 任务跑在 DEVICE 页已连接的设备上，与当前停在哪个标签页无关：
+// 只要有设备连着就能启动，切到 TASK 页只是看运行状态。
+const canStartTask = computed(() => devConnectedCount.value > 0);
 
 let taskPollTimer: number | null = null;
 const stopTaskPolling = () => {
@@ -3492,7 +3493,7 @@ const writeNote = (text: string, color = 32) => {
                       taskRt.running ? 'is-running' : '',
                       !taskRt.running && !canStartTask ? 'is-disabled' : ''
                     ]"
-                    :title="!taskRt.running && !canStartTask ? '请先在 SERIAL 页连接 COM 口' : (taskRt.running ? '停止任务' : '开始任务')">
+                    :title="!taskRt.running && !canStartTask ? '请先在 DEVICE 页连接至少一台设备' : (taskRt.running ? '停止任务' : '开始任务')">
               {{ taskRt.running ? '停止' : '启动' }}
             </button>
           </template>

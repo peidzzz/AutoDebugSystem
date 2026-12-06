@@ -12,6 +12,9 @@ import (
 	"unicode"
 )
 
+// legacySessionID 是 taskSessions 为“旧 SERIAL 页连接”合成的会话 ID。
+const legacySessionID = "legacy-serial"
+
 // notifyNote 把会话标记推给界面；测试里 noteHook 会接住它。
 // 日志落盘由调用方负责（多设备时一条标记要写进每台设备的日志）。
 func (a *App) notifyNote(at, text string) {
@@ -44,7 +47,7 @@ func (a *App) taskSessions() []*deviceSession {
 			name = "串口"
 		}
 		legacy := &deviceSession{
-			cfg:       DeviceConfig{ID: "legacy-serial", Name: name, Kind: DeviceSerial, Port: a.serialPortName},
+			cfg:       DeviceConfig{ID: legacySessionID, Name: name, Kind: DeviceSerial, Port: a.serialPortName},
 			connected: true,
 			ring:      newRxRing(rxRingCapacity),
 			rx:        &a.task.rx, // 旧读串口路径喂的是引擎的默认接收上下文

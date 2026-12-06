@@ -110,19 +110,23 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 		return "没有找到电源设备：" + opts.DeviceName
 	}
 
-	// 电源指令走设备自己的 COM 口，所以必须配端口，而且不能和 SERIAL 口是同一个。
+	// 电源指令走设备自己的 COM 口，所以必须配端口，而且不能和已连接的串口设备是同一个。
+	// 只查“已连接”的串口设备：配置里存在但没连的串口不会占用 COM 口，不该拦住任务。
 	if strings.TrimSpace(device.Port) == "" {
 		return "设备 " + device.Name + " 没有配置 COM 端口"
 	}
-	for _, cfgDev := range a.GetDeviceConfigs() {
-		if cfgDev.Kind == DeviceSerial && strings.EqualFold(cfgDev.Port, device.Port) {
-			return "电源端口 " + device.Port + " 不能与设备「" + cfgDev.Name + "」的串口相同"
-		}
-	}
-	// 旧路径（没配设备、直接用 SERIAL 页那条连接）保留原来的提示文案。
+	// 旧路径（没配设备、直接用 SERIAL 页那条连接）先按原来的文案提示。
 	if a.isConnected && a.connType == TypeSerial && strings.TrimSpace(a.serialPortName) != "" &&
 		strings.EqualFold(a.serialPortName, device.Port) {
 		return "电源端口 " + device.Port + " 不能与 SERIAL 端口 " + a.serialPortName + " 相同"
+	}
+	for _, sess := range a.taskSessions() {
+		if sess.id() == legacySessionID {
+			continue // 上面已经按 SERIAL 文案处理过
+		}
+		if name, conflict := powerPortConflict(sess, device.Port); conflict {
+			return "电源端口 " + device.Port + " 不能与设备「" + name + "」的串口相同"
+		}
 	}
 
 	// 上电 / 掉电先各编码一次：非法内容在启动时就报出来，而不是跑到一半才失败。
@@ -155,6 +159,19 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	t.reset(cfg)
 	go a.runTask(cfg, cmds, device, opts)
 	return ""
+}
+
+// powerPortConflict 判断某个已连接设备是否占用了电源口。
+// 只有串口设备会占用 COM 口；SSH 设备与电源口无关。配置里存在但没连接的串口不占用，
+// 所以这里只接收 taskSessions() 的结果（已连接），不去查 GetDeviceConfigs()。
+func powerPortConflict(sess *deviceSession, port string) (string, bool) {
+	if sess == nil || sess.cfg.Kind != DeviceSerial {
+		return "", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(sess.cfg.Port), strings.TrimSpace(port)) {
+		return "", false
+	}
+	return sess.cfg.Name, true
 }
 
 // StopTask 请求停止。异常暂停时任务 goroutine 正卡在等待决定上，所以走与 EndTask
