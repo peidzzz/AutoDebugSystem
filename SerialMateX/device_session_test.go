@@ -156,3 +156,12 @@ func TestSyncDeviceSessionsKeepsExisting(t *testing.T) {
 		t.Fatal("同 ID 设备改名不应断开连接")
 	}
 }
+// 卡片上串口设备要连波特率一起显示，SSH 设备显示 用户@主机:端口。
+func TestDeviceAddressShowsSerialBaud(t *testing.T) {
+	if got := deviceAddress(DeviceConfig{Kind: DeviceSerial, Port: "COM7", BaudRate: 921600}); got != "COM7 921600" {
+		t.Fatalf("串口地址 = %q, want %q", got, "COM7 921600")
+	}
+	if got := deviceAddress(DeviceConfig{Kind: DeviceSSH, User: "root", Host: "10.0.0.2", SSHPort: 22}); got != "root@10.0.0.2:22" {
+		t.Fatalf("SSH 地址 = %q", got)
+	}
+}

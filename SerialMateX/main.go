@@ -9,7 +9,7 @@ import (
 )
 
 // Version is the current application version（界面「关于」与检查更新都用它）
-const Version = "v0.1.0"
+const Version = "v0.1.1"
 
 //go:embed all:frontend/dist
 var assets embed.FS

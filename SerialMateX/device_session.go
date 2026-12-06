@@ -93,7 +93,8 @@ func deviceAddress(cfg DeviceConfig) string {
 	if cfg.Kind == DeviceSSH {
 		return fmt.Sprintf("%s@%s:%d", cfg.User, cfg.Host, cfg.SSHPort)
 	}
-	return cfg.Port
+	// 串口设备把波特率一起显示，卡片上就能看出这台的串口参数
+	return fmt.Sprintf("%s %d", cfg.Port, cfg.BaudRate)
 }
 
 // sameDeviceConn 判断两份配置的连接参数是否一致：只改名字 / 顺序不需要重连。

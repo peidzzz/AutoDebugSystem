@@ -3258,11 +3258,10 @@ const writeNote = (text: string, color = 32) => {
               <svg v-if="!autoCmdNewSetOpen" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
               <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
             </button>
-            <button v-if="canDeleteAutoCmdSet"
-                    type="button"
+            <button type="button"
                     class="cmd-set-btn cmd-set-btn--danger"
-                    :disabled="taskLocked"
-                    title="删除当前这套命令集合"
+                    :disabled="taskLocked || !canDeleteAutoCmdSet"
+                    :title="canDeleteAutoCmdSet ? '删除当前这套命令集合' : '默认集合不能删除'"
                     @click="autoCmdSetDeleteAsk = true">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
             </button>
@@ -4136,7 +4135,9 @@ const writeNote = (text: string, color = 32) => {
 
 /* DEVICE 页：设备卡片列表 */
 .dev-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.dev-list { display: flex; flex-direction: column; gap: 6px; }
+/* 设备少时也保留 4 台的高度（4×46 + 3×6 ≈ 200），
+   DISPLAY 固定在这一段下面；设备多出来的部分继续往下排，界面拉高才看得到第 5 台起。 */
+.dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 200px; }
 .dev-card {
   display: flex; align-items: center; gap: 7px;
   padding: 6px 8px; border-radius: 7px;
