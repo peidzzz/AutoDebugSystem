@@ -16,14 +16,14 @@ import (
 // 超时后界面会拿到中文错误，而不是一直转圈。
 const sshDialTimeout = 8 * time.Second
 
-// sshInitScript 在拿到 shell 之后立刻执行：
-//   - 清空 PS1，避免提示符混进设备的打印内容，干扰 RX 判定与日志；
-//   - 显式打开回显（PTY 的 ECHO=1 已开一层，这里兜底某些不认 PTY 模式的 shell）。
+// sshInitScript 保留为空：登录后不再往 shell 灌任何初始化命令。
 //
-// 回显必须打开：关掉后键盘输入在界面上完全没有反馈（看不到自己敲了什么），
-// 上下左右这类方向键也被远端行编辑悄悄吃掉，看起来就是「连上了但什么都做不了」。
-// 代价是设备会把收到的命令原样回显一遍，RX 判定会看到这行回显文本。
-const sshInitScript = "export PS1=''\nstty echo 2>/dev/null\n"
+// 早先的版本在这里写 `PS1=''` 和 `stty -echo`，为了「输出干净」把提示符与回显一起关掉，
+// 结果用户既看不到提示符（连 root:~# 都没了），指针键也失效。改成现在这样：
+//   - 提示符保留，和普通 SSH 客户端看到的一致；
+//   - 回显只在 PTY 协商里开（见 sshTerminalModes），不进 shell 再跑 stty；
+//   - 行规程的 raw / canonical 完全交给 shell 自己的行编辑器决定。
+const sshInitScript = ""
 
 // sshTerminalModes 是请求 PTY 时协商的终端模式。
 // ECHO 必须是 1：关掉之后用户在界面上看不到自己敲了什么，上下左右这类方向键
@@ -85,8 +85,11 @@ func openSSHTransport(cfg DeviceConfig) (io.ReadWriteCloser, error) {
 	}
 
 	// 请求 PTY：让远端行缓冲、能正确响应 Ctrl+C 等控制字符。
+	// 不要在会话起来后再写 stty：那条命令会把行规程重新拉回 canonical 模式，
+	// bash 的 readline 已经设好的 raw 模式会被它覆盖，之后方向键就一直攒到回车才交付，
+	// 表现就是「上/下/左/右按了没反应」。回显只在 PTY 协商里开，交给 shell 自己管。
 	modes := sshTerminalModes()
-	if err := session.RequestPty("xterm", 40, 120, modes); err != nil {
+	if err := session.RequestPty("xterm-256color", 40, 160, modes); err != nil {
 		_ = session.Close()
 		_ = client.Close()
 		return nil, fmt.Errorf("SSH 请求 PTY 失败: %w", err)
@@ -111,8 +114,10 @@ func openSSHTransport(cfg DeviceConfig) (io.ReadWriteCloser, error) {
 		return nil, fmt.Errorf("SSH 启动 shell 失败: %w", err)
 	}
 
-	// 初始化脚本失败不影响使用（只是提示符可能还会出现）
-	_, _ = io.WriteString(stdin, sshInitScript)
+	// 保留提示符、不碰行规程：只在脚本非空时才写（当前为空，见 sshInitScript 的说明）。
+	if sshInitScript != "" {
+		_, _ = io.WriteString(stdin, sshInitScript)
+	}
 
 	return &sshTransport{
 		client:  client,

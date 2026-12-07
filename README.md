@@ -131,7 +131,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.8.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.9.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -183,7 +183,7 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 ```powershell
 # 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
 powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
-# 产出 SerialMateX\build\bin\SerialMateX-v0.1.8.exe
+# 产出 SerialMateX\build\bin\SerialMateX-v0.1.9.exe
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
