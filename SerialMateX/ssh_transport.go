@@ -18,10 +18,23 @@ const sshDialTimeout = 8 * time.Second
 
 // sshInitScript 在拿到 shell 之后立刻执行：
 //   - 清空 PS1，避免提示符混进设备的打印内容，干扰 RX 判定与日志；
-//   - 关闭回显（PTY 的 ECHO=0 已关一层，这里兜底某些不认 PTY 模式的 shell）。
+//   - 显式打开回显（PTY 的 ECHO=1 已开一层，这里兜底某些不认 PTY 模式的 shell）。
 //
-// 回显被关掉后，界面上看到的 TX 由任务日志自己记录，不需要设备回显。
-const sshInitScript = "export PS1=''\nstty -echo 2>/dev/null\n"
+// 回显必须打开：关掉后键盘输入在界面上完全没有反馈（看不到自己敲了什么），
+// 上下左右这类方向键也被远端行编辑悄悄吃掉，看起来就是「连上了但什么都做不了」。
+// 代价是设备会把收到的命令原样回显一遍，RX 判定会看到这行回显文本。
+const sshInitScript = "export PS1=''\nstty echo 2>/dev/null\n"
+
+// sshTerminalModes 是请求 PTY 时协商的终端模式。
+// ECHO 必须是 1：关掉之后用户在界面上看不到自己敲了什么，上下左右这类方向键
+// 也被远端行编辑静默吃掉，表现就是「SSH 连上了但像死机」。
+func sshTerminalModes() ssh.TerminalModes {
+	return ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.TTY_OP_ISPEED: 115200,
+		ssh.TTY_OP_OSPEED: 115200,
+	}
+}
 
 // sshTransport 把一个常驻 shell 包装成 io.ReadWriteCloser：
 //
@@ -72,11 +85,7 @@ func openSSHTransport(cfg DeviceConfig) (io.ReadWriteCloser, error) {
 	}
 
 	// 请求 PTY：让远端行缓冲、能正确响应 Ctrl+C 等控制字符。
-	modes := ssh.TerminalModes{
-		ssh.ECHO:          0, // 关回显：设备的回显会污染 RX 判定
-		ssh.TTY_OP_ISPEED: 115200,
-		ssh.TTY_OP_OSPEED: 115200,
-	}
+	modes := sshTerminalModes()
 	if err := session.RequestPty("xterm", 40, 120, modes); err != nil {
 		_ = session.Close()
 		_ = client.Close()

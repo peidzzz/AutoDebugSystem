@@ -881,11 +881,12 @@ const confirmDeleteAutoCmdSet = async () => {
   }
 };
 
-// 新增：有选中就插入到该条**上方**，否则追加到末尾；插入后立即打开编辑窗口
+// 新增：有选中就插入到该条**上方**，否则追加到末尾；插入后立即打开编辑窗口。
+// 新增出来的这条默认不选中：用户刚打完字，列表里再挂一个高亮反而容易误删。
 const addAutoCmd = () => {
   const at = autoCmdSelected.value >= 0 ? autoCmdSelected.value : autoCmds.value.length;
   autoCmds.value.splice(at, 0, { type: 'TX', number: 0, text: '', hex: false, enter: true });
-  autoCmdSelected.value = at;
+  autoCmdSelected.value = -1;
   openAutoCmdDialog(at);
 };
 
@@ -2062,6 +2063,11 @@ onMounted(async () => {
   // 接收区获焦时的粘贴兜底（见 onDocumentPaste）
   document.addEventListener('paste', onDocumentPaste);
 
+  // 命令列表的选中态：点画面上任何别的位置都取消选中。
+  // 用 click（冒泡到 document）而不是 mousedown：这样「删除 / 新增」这类按钮自己的
+  // 处理函数先拿到旧的选中项，点完再统一清掉，删选中、按选中插入都不会被打断。
+  document.addEventListener('click', onDocumentClick);
+
   // 任务发出的 TX 命令：另起一行显示（后端给的是可读形态——功能键保留 {UP} / {ENTER} 标记、
   // 不带行尾 CR/LF，time 是发送时刻 HH:MM:SS）
   EventsOn("task-tx", (data: any) => {
@@ -2346,14 +2352,25 @@ const buildPayload = (text: string): string | null => {
   return payload;
 };
 
-// DEVICE 页的发送：发给当前选中那台设备；SERIAL/NETWORK 仍走原来的 SendData
+// 当前能收命令的设备会话：DEVICE 页选中的那台、或 TASK 页正连着的设备都算。
+// 任务本身就跑在设备会话上，所以 TASK 页里往 RX MONITOR 里敲命令也要落到同一路串口，
+// 不能因为「当前不在 DEVICE 页」就退回到没连上的老 SERIAL/NETWORK 通道。
+const activeDeviceSendId = (): string => {
+  if (!devSelectedId.value || !devSelected.value?.connected) return '';
+  return devSelectedId.value;
+};
+
+// 发送路由：DEVICE 页 → 选中设备；有老串口/网络连接 → 原通道；否则有设备连着就发给设备
 const sendViaActive = async (payload: string): Promise<string> => {
   if (mode.value === 'DEVICE') {
     if (!devSelectedId.value) return '没有选中的设备';
     if (!devSelected.value?.connected) return '选中的设备未连接';
     return await DeviceSend(devSelectedId.value, payload);
   }
-  return await SendData(payload);
+  if (isConnected.value) return await SendData(payload);
+  const devId = activeDeviceSendId();
+  if (devId) return await DeviceSend(devId, payload);
+  return '未连接';
 };
 
 // 统一的发送入口：TX EDITOR 回车发送走这里（按 Hex / 行尾设置转换）
@@ -2379,8 +2396,8 @@ const sendRaw = async (text: string): Promise<boolean> => {
       showModal("未连接", "请先连接选中的设备，再发送数据", 'error');
       return false;
     }
-  } else if (!isConnected.value) {
-    showModal("未连接", "请先连接串口或网络，再发送数据", 'error');
+  } else if (!isConnected.value && !activeDeviceSendId()) {
+    showModal("未连接", "请先连接串口、网络或设备，再发送数据", 'error');
     return false;
   }
 
@@ -2582,6 +2599,15 @@ const onDocumentPaste = (e: ClipboardEvent) => {
   void onRxPaste(e);
 };
 
+// 点列表以外的地方取消命令选中；点行、点列表空白、点命令编辑弹窗都不算「别的地方」。
+// 放在冒泡阶段：按钮自己的 click 先跑（删除选中项、在选中项上方插入），随后再清选中。
+const onDocumentClick = (e: MouseEvent) => {
+  if (autoCmdSelected.value < 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.cmd-list, .modal-backdrop')) return;
+  autoCmdSelected.value = -1;
+};
+
 // ===== TX EDITOR：编辑后回车发送，↑ / ↓ 翻历史 =====
 const handleSend = async () => {
   const text = sendInput.value;
@@ -2753,43 +2779,119 @@ const scrollToBottom = () => {
   term?.scrollToBottom();
 };
 
-// 有些全屏程序退出时会发 ESC[3J（xterm 的 eraseSavedLines）——它清的是**整个回滚缓冲**，
-// 于是进入程序之前的打印全被抹掉，看起来就像「minicom 一退出，之前的日志都没了」。
-// 这里把它降级成 ESC[2J（只清可见屏），退出后往上滚仍能看到进入之前的输出。
-// 串口数据是按块到的，ESC[3J 可能被切在两个块里，所以末尾不完整的前缀要留到下一块再拼。
-let termWipeCarry: number[] = [];
-const ESC_3J = [0x1b, 0x5b, 0x33, 0x4a];
-const hasSuffix = (arr: number[], seq: number[]): boolean => {
-  if (arr.length < seq.length) return false;
-  for (let i = 0; i < seq.length; i++) if (arr[arr.length - seq.length + i] !== seq[i]) return false;
-  return true;
-};
-const stripScrollbackWipe = (input: number[]): number[] => {
-  const bytes = termWipeCarry.concat(input);
-  termWipeCarry = [];
-  let out: number[] = [];
-  for (let i = 0; i < bytes.length; i++) {
-    if (i + 3 < bytes.length && bytes[i] === 0x1b && bytes[i + 1] === 0x5b && bytes[i + 2] === 0x33 && bytes[i + 3] === 0x4a) {
-      out.push(...ESC_3J.slice(0, 2), 0x32, 0x4a);
-      i += 3;
+// 终端入流净化：串口与 SSH 的接收数据都先过这里，再交给 xterm。
+//   1. 备用屏切换（?1049 / ?1047 / ?47 的 h/l）直接丢掉：全屏程序（minicom、vim）退出时
+//      xterm 会把屏幕切回主屏，有的设备还会顺手清屏，结果就是「一退出 minicom，之前的日志全没了」。
+//      不进备用屏，全屏程序的输出就写在主屏上、旧内容自然滚进回滚缓冲，历史永远还在。
+//   2. ESC[3J 降级成 ESC[2J：前者清的是整个回滚缓冲，后者只清可见屏。
+//   3. ESC c（RIS 整屏复位）丢掉：部分设备退出全屏程序时会发它，会把回滚一起清掉。
+//   4. SGR 里的背景色与反显（40-49 / 100-107 / 48;5;n / 48;2;r;g;b / 7）去掉：
+//      设备用彩色背景画状态栏时，深色填充会盖住字，看不清内容。
+// 数据按块到达，序列可能被切在两个块里，所以末尾不完整的前缀要留到下一块再拼。
+let termEscCarry: number[] = [];
+const ESC = 0x1b;
+const CSI = 0x5b;
+
+// 过滤一条 SGR 的参数：只留前景色、粗体、下划线等，背景色与反显全部去掉。
+const stripSgrBackground = (raw: string): string => {
+  const parts = raw === '' ? [] : raw.split(';');
+  const kept: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.includes(':')) {
+      // 冒号分隔的扩展颜色（38:5:n / 48:2:r:g:b），48 开头的是背景，丢掉
+      if (!p.startsWith('48')) kept.push(p);
       continue;
     }
-    out.push(bytes[i]);
+    const v = Number.parseInt(p, 10);
+    if (Number.isNaN(v)) {
+      kept.push(p);
+      continue;
+    }
+    if (v === 48) {
+      // 48;5;n（多带 5 和 n）或 48;2;r;g;b（多带 2 和三个分量）
+      const mode = parts[i + 1];
+      if (mode === '5') i += 2;
+      else if (mode === '2') i += 4;
+      continue;
+    }
+    if ((v >= 40 && v <= 47) || v === 49 || (v >= 100 && v <= 107) || v === 7) continue;
+    kept.push(p);
   }
-  // 结尾可能是 ESC / ESC[ / ESC[3，留到下一块
-  for (let k = 3; k >= 1; k--) {
-    if (hasSuffix(out, ESC_3J.slice(0, k))) {
-      termWipeCarry = out.slice(out.length - k);
-      out = out.slice(0, out.length - k);
+  return kept.join(';');
+};
+
+const sanitizeTermBytes = (input: number[]): number[] => {
+  const bytes = termEscCarry.concat(input);
+  termEscCarry = [];
+  const out: number[] = [];
+  let i = 0;
+  while (i < bytes.length) {
+    if (bytes[i] !== ESC) {
+      out.push(bytes[i]);
+      i++;
+      continue;
+    }
+    if (i + 1 >= bytes.length) {
+      termEscCarry = bytes.slice(i);
       break;
     }
+    if (bytes[i + 1] !== CSI) {
+      // ESC c（RIS）整屏复位，会清回滚，丢掉；其它两字节转义原样保留
+      if (bytes[i + 1] !== 0x63) out.push(bytes[i], bytes[i + 1]);
+      i += 2;
+      continue;
+    }
+    // CSI：一直读到 0x40-0x7e 的终止字节
+    let j = i + 2;
+    while (j < bytes.length && !(bytes[j] >= 0x40 && bytes[j] <= 0x7e)) j++;
+    if (j >= bytes.length) {
+      if (bytes.length - i <= 64) {
+        termEscCarry = bytes.slice(i);
+        break;
+      }
+      out.push(bytes[i]);
+      i++;
+      continue;
+    }
+    const final = bytes[j];
+    const params = String.fromCharCode(...bytes.slice(i + 2, j));
+    if ((final === 0x68 || final === 0x6c) && params.startsWith('?')) {
+      const ids = params.slice(1).split(';').map((s) => Number.parseInt(s, 10));
+      if (ids.some((id) => id === 1049 || id === 1047 || id === 47)) {
+        i = j + 1;
+        continue;
+      }
+    }
+    if (final === 0x4a && params === '3') {
+      out.push(ESC, CSI, 0x32, 0x4a);
+      i = j + 1;
+      continue;
+    }
+    if (final === 0x6d) {
+      const kept = stripSgrBackground(params);
+      if (kept === '' && params !== '') {
+        i = j + 1;
+        continue;
+      }
+      out.push(ESC, CSI);
+      for (let k = 0; k < kept.length; k++) out.push(kept.charCodeAt(k));
+      out.push(0x6d);
+      i = j + 1;
+      continue;
+    }
+    // 其它 CSI 原样输出
+    for (let k = i; k <= j; k++) out.push(bytes[k]);
+    i = j + 1;
   }
   return out;
 };
 
+(window as any).__sanitizeTermBytes = sanitizeTermBytes;
+
 const writeTermBytes = (bytes: number[]) => {
   if (!term || bytes.length === 0) return;
-  const clean = stripScrollbackWipe(bytes);
+  const clean = sanitizeTermBytes(bytes);
   if (clean.length > 0) term.write(new Uint8Array(clean));
 };
 (window as any).__writeTermBytes = writeTermBytes;
@@ -3170,7 +3272,6 @@ const writeNote = (text: string, color = 32) => {
         <header class="panel-bar">
           <div class="bar-group">
             <span class="eyebrow">RX monitor</span>
-            <span class="count-pill mono">{{ rxCount }} Bytes</span>
             <span
               v-if="mode === 'DEVICE' && devSelected"
               class="dev-pill"
@@ -5012,7 +5113,9 @@ const writeNote = (text: string, color = 32) => {
   flex-direction: column;
   gap: 2px;
 }
-.cmd-list.is-locked { pointer-events: none; opacity: 0.7; }
+/* 运行中只读：行不能点，但列表本身仍可滚动（把整块 pointer-events 关掉会连滚轮一起吃掉） */
+.cmd-list.is-locked { opacity: 0.7; }
+.cmd-list.is-locked .cmd-row { pointer-events: none; cursor: default; }
 .cmd-row {
   display: flex;
   align-items: flex-start;
