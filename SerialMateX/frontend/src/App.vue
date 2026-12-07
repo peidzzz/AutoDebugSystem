@@ -1239,6 +1239,9 @@ const mountTerminal = () => {
     rightClickSelectsWord: false,
     // 搜索高亮（addon-search 的 decorations）走 xterm 的 proposed API，必须显式打开
     allowProposedApi: true,
+    // 设备用背景色/反显画色块时（状态栏、minicom 的选中行），保留色块但保证字仍看得清：
+    // xterm 会按这个对比度自动调整前景色，而不是把整个底色删掉。
+    minimumContrastRatio: 4.5,
     theme: themeFromCssVars(),
   });
   termFit = new FitAddon();
@@ -2785,41 +2788,12 @@ const scrollToBottom = () => {
 //      不进备用屏，全屏程序的输出就写在主屏上、旧内容自然滚进回滚缓冲，历史永远还在。
 //   2. ESC[3J 降级成 ESC[2J：前者清的是整个回滚缓冲，后者只清可见屏。
 //   3. ESC c（RIS 整屏复位）丢掉：部分设备退出全屏程序时会发它，会把回滚一起清掉。
-//   4. SGR 里的背景色与反显（40-49 / 100-107 / 48;5;n / 48;2;r;g;b / 7）去掉：
-//      设备用彩色背景画状态栏时，深色填充会盖住字，看不清内容。
+//   4. SGR（颜色、反显）原样保留：minicom 的菜单选中行、状态栏靠反显/背景色标出来，
+//      删掉就看不见选中了哪一行。色块盖住字的问题由终端 minimumContrastRatio 兜底。
 // 数据按块到达，序列可能被切在两个块里，所以末尾不完整的前缀要留到下一块再拼。
 let termEscCarry: number[] = [];
 const ESC = 0x1b;
 const CSI = 0x5b;
-
-// 过滤一条 SGR 的参数：只留前景色、粗体、下划线等，背景色与反显全部去掉。
-const stripSgrBackground = (raw: string): string => {
-  const parts = raw === '' ? [] : raw.split(';');
-  const kept: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (p.includes(':')) {
-      // 冒号分隔的扩展颜色（38:5:n / 48:2:r:g:b），48 开头的是背景，丢掉
-      if (!p.startsWith('48')) kept.push(p);
-      continue;
-    }
-    const v = Number.parseInt(p, 10);
-    if (Number.isNaN(v)) {
-      kept.push(p);
-      continue;
-    }
-    if (v === 48) {
-      // 48;5;n（多带 5 和 n）或 48;2;r;g;b（多带 2 和三个分量）
-      const mode = parts[i + 1];
-      if (mode === '5') i += 2;
-      else if (mode === '2') i += 4;
-      continue;
-    }
-    if ((v >= 40 && v <= 47) || v === 49 || (v >= 100 && v <= 107) || v === 7) continue;
-    kept.push(p);
-  }
-  return kept.join(';');
-};
 
 const sanitizeTermBytes = (input: number[]): number[] => {
   const bytes = termEscCarry.concat(input);
@@ -2868,19 +2842,7 @@ const sanitizeTermBytes = (input: number[]): number[] => {
       i = j + 1;
       continue;
     }
-    if (final === 0x6d) {
-      const kept = stripSgrBackground(params);
-      if (kept === '' && params !== '') {
-        i = j + 1;
-        continue;
-      }
-      out.push(ESC, CSI);
-      for (let k = 0; k < kept.length; k++) out.push(kept.charCodeAt(k));
-      out.push(0x6d);
-      i = j + 1;
-      continue;
-    }
-    // 其它 CSI 原样输出
+    // 其它 CSI（含 SGR 颜色/反显）原样输出
     for (let k = i; k <= j; k++) out.push(bytes[k]);
     i = j + 1;
   }
