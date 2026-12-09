@@ -54,25 +54,28 @@ const portList = ref<string[]>([]);
 const selectedPort = ref('');
 const isConnected = ref(false);
 
-// 标签页：DEVICE / TASK 并排；NETWORK（TCP 客户端、TCP 服务端、UDP）收进右侧“更多”按钮的弹出菜单
+// 左栏固定为三块：TASK SETTINGS / DEVICE SETTINGS / TASK STATUS。
+// 原来的 DEVICE、TASK、NETWORK 标签页已移除；NETWORK（TCP 客户端、TCP 服务端、UDP）
+// 收进顶栏“网络”按钮的弹层，弹层打开时发送路由才切到网络通道。
 type ConnectionMode = 'DEVICE' | 'NETWORK' | 'TASK';
 type NetworkMode = 'TCP_CLIENT' | 'TCP_SERVER' | 'UDP';
 const mode = ref<ConnectionMode>('DEVICE');
 const netMode = ref<NetworkMode>('TCP_CLIENT');
-// “更多”按钮的弹出菜单开关（沿用原项目的 dropdown-fade 弹出效果）
-const showMoreMenu = ref(false);
+const showNetPanel = ref(false);
 
-// 切换标签页（已连接串口时也允许切换，连接不会断开）
-const switchMode = (m: ConnectionMode) => {
-  mode.value = m;
-  showMoreMenu.value = false;
+const toggleNetPanel = () => {
+  showNetPanel.value = !showNetPanel.value;
+  // 网络连接还活着时保持 NETWORK 路由，关掉弹层也不会把发送切回设备通道
+  if (showNetPanel.value) mode.value = 'NETWORK';
+  else if (!isConnected.value) mode.value = 'DEVICE';
 };
 
-// 左侧标签页定义：DEVICE 与 TASK 并排
-const modeTabs: { key: ConnectionMode; label: string }[] = [
-  { key: 'DEVICE', label: 'DEVICE' },
-  { key: 'TASK', label: 'TASK' }
-];
+// TASK SETTINGS：非编辑态只显示摘要，双击进入编辑（与设备卡片双击编辑同一交互）
+const taskSettingsEditing = ref(false);
+const beginTaskSettingsEdit = () => {
+  if (taskLocked.value) return;
+  taskSettingsEditing.value = true;
+};
 
 // NETWORK 标签页下的三个子模式
 const netModeTabs: { key: NetworkMode; label: string }[] = [
@@ -344,7 +347,6 @@ const saveDeviceEditor = async () => {
 // --- TASK：任务参数（task_config.ini）---
 interface TaskConfigModel {
   saveLog: boolean;
-  savePower: boolean;
   initialState: boolean;
   abnormalPause: boolean;
   waitSeconds: number;
@@ -358,7 +360,7 @@ interface TaskConfigModel {
   // 标记 / 干净：开 = 接收区显示 TX / 命中 / 使能标记行，关 = 只留设备原始输出
   showNotes: boolean;
 }
-const taskConfig = ref<TaskConfigModel>({ saveLog: false, savePower: false, initialState: false, abnormalPause: false, waitSeconds: 5, delaySeconds: 1, runCount: 1, pingEnable: false, pingIP: '', cmdTest: true, showNotes: false });
+const taskConfig = ref<TaskConfigModel>({ saveLog: false, initialState: false, abnormalPause: false, waitSeconds: 5, delaySeconds: 1, runCount: 1, pingEnable: false, pingIP: '', cmdTest: true, showNotes: false });
 const taskCfgPath = ref('');
 
 // TASK STATUS：运行时的实时状态（当前轮次 / 电源状态 / 当前电流）
@@ -406,16 +408,7 @@ const emptyRuntime = (): TaskRuntimeModel => ({
   pingState: ''
 });
 const taskRt = ref<TaskRuntimeModel>(emptyRuntime());
-const taskStatus = reactive({ round: 0, power: 'OFF' as 'ON' | 'OFF', current: null as number | null });
-
-// 当前电流显示：NULL 或 “两位整数 + 一位小数”，例如 00.0 / 12.3
-const formatCurrent = (): string => {
-  if (taskStatus.current === null || !Number.isFinite(taskStatus.current)) return 'NULL';
-  const tenths = Math.round(Math.max(0, Number(taskStatus.current)) * 10);
-  const int = Math.floor(tenths / 10);
-  const dec = tenths % 10;
-  return `${String(int).padStart(2, '0')}.${dec}`;
-};
+const taskStatus = reactive({ round: 0, power: 'OFF' as 'ON' | 'OFF' });
 
 const loadTaskConfig = async () => {
   try {
@@ -423,8 +416,6 @@ const loadTaskConfig = async () => {
     if (cfg) {
       taskConfig.value = {
         saveLog: !!cfg.saveLog,
-        // 当前版本“保存功耗”固定为关（界面已置灰），旧配置里的 1 也按关处理
-        savePower: false,
         initialState: !!cfg.initialState,
         abnormalPause: !!(cfg as any).abnormalPause,
         waitSeconds: Number(cfg.waitSeconds ?? 5),
@@ -445,11 +436,10 @@ const loadTaskConfig = async () => {
   }
 };
 
-// 开 / 关开关（保存日志、保存功耗、初始状态、异常暂停）点一下即翻转并落盘
-type TaskFlagKey = 'saveLog' | 'savePower' | 'initialState' | 'abnormalPause' | 'cmdTest';
+// 开 / 关开关（保存日志、初始状态、异常暂停）点一下即翻转并落盘
+type TaskFlagKey = 'saveLog' | 'initialState' | 'abnormalPause' | 'cmdTest';
 const toggleTaskFlag = async (key: TaskFlagKey) => {
   if (taskRt.value.running) return;
-  if (key === 'savePower') return; // 当前版本固定为关，不允许修改
   taskConfig.value[key] = !taskConfig.value[key];
   await persistTaskConfig();
 };
@@ -979,8 +969,6 @@ const stopTaskPolling = () => {
 const syncTaskStatus = () => {
   taskStatus.round = taskRt.value.round;
   taskStatus.power = taskRt.value.powerOn ? 'ON' : 'OFF';
-  // 当前版本不采集电流：固定显示 NULL（电流解析仍在后端，只是界面不展示）
-  taskStatus.current = null;
 };
 
 const pollTaskRuntime = async () => {
@@ -2889,6 +2877,9 @@ const writeNote = (text: string, color = 32) => {
           <span class="brand-name">SerialMateX</span>
         </div>
         <div class="rail-actions">
+          <button @click="toggleNetPanel" class="icon-btn" :class="{ 'is-on': showNetPanel }" title="网络连接（TCP / UDP）">
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+          </button>
           <button @click="showAboutPanel = !showAboutPanel" class="icon-btn" :class="{ 'is-on': showAboutPanel }" title="关于与更新">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
           </button>
@@ -2992,121 +2983,111 @@ const writeNote = (text: string, color = 32) => {
         </div>
       </Transition>
 
-      <div class="rail-body custom-scrollbar">
-        <!-- 功能标签页：SERIAL 与 TASK 并排；NETWORK 收进右侧独立的“三横杠”按钮弹出菜单 -->
-        <div class="mode-row" :class="{ 'shake-anim': isShaking }">
-          <div class="seg">
-            <button v-for="tab in modeTabs" :key="tab.key" @click="switchMode(tab.key)" :class="{ 'is-on': mode === tab.key }">
-              {{ tab.label }}
+      <!-- 网络连接弹层：TCP CLIENT / TCP SERVER / UDP（原 NETWORK 标签页） -->
+      <Transition name="backdrop-fade">
+        <div v-if="showNetPanel" @click="toggleNetPanel" class="backdrop"></div>
+      </Transition>
+
+      <Transition name="slide-down">
+        <div v-if="showNetPanel" @click.stop class="popover popover--net">
+          <div class="pop-head">
+            <div class="pop-mark">
+              <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+            </div>
+            <div class="min-w-0">
+              <div class="pop-title">网络连接</div>
+              <div class="pop-sub">{{ isConnected ? '已连接，下方可断开' : 'TCP 客户端 / TCP 服务端 / UDP' }}</div>
+            </div>
+          </div>
+
+          <div class="seg seg--sub">
+            <button v-for="opt in netModeTabs" :key="opt.key" @click="switchNetMode(opt.key)" :class="{ 'is-on': netMode === opt.key }">
+              {{ opt.label }}
             </button>
           </div>
 
-          <div class="relative shrink-0">
-            <button @click="showMoreMenu = !showMoreMenu" class="icon-btn icon-btn--square" :class="{ 'is-on': showMoreMenu || mode === 'NETWORK' }" title="更多功能：NETWORK">
-              <svg class="w-4 h-4 overflow-visible" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="3" y1="6" x2="21" y2="6" class="transition-all duration-300 origin-[12px_12px]" :class="showMoreMenu ? 'translate-y-[6px] rotate-45' : ''"></line>
-                <line x1="3" y1="12" x2="21" y2="12" class="transition-all duration-300" :class="showMoreMenu ? 'opacity-0' : ''"></line>
-                <line x1="3" y1="18" x2="21" y2="18" class="transition-all duration-300 origin-[12px_12px]" :class="showMoreMenu ? '-translate-y-[6px] -rotate-45' : ''"></line>
-              </svg>
-            </button>
+          <div class="field-stack">
+            <template v-if="netMode === 'TCP_CLIENT'">
+              <div class="field-row"><label class="field-label">IP</label><div class="field-wrap"><input type="text" v-model="netIp" class="field mono" placeholder="127.0.0.1" :disabled="isConnected"></div></div>
+              <div class="field-row"><label class="field-label">Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="43211" :disabled="isConnected"></div></div>
+            </template>
 
-            <div v-if="showMoreMenu" @click="showMoreMenu = false" class="fixed inset-0 z-40 cursor-default"></div>
-            <Transition name="dropdown-fade">
-              <div v-if="showMoreMenu" class="menu menu--more">
-                <button @click="switchMode('NETWORK')" class="menu-item" :class="{ 'is-on': mode === 'NETWORK' }">
-                  <span>NETWORK</span>
-                  <span v-if="mode === 'NETWORK'" class="menu-tick">✓</span>
-                </button>
-              </div>
-            </Transition>
+            <template v-else-if="netMode === 'TCP_SERVER'">
+              <div class="field-row"><label class="field-label">Local Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="8080" :disabled="isConnected"></div></div>
+            </template>
+
+            <template v-else>
+              <div class="field-row"><label class="field-label">Local Port</label><div class="field-wrap"><input type="text" v-model="udpLocalPort" class="field mono" placeholder="8081" :disabled="isConnected"></div></div>
+              <div class="panel-sep"></div>
+              <div class="field-row"><label class="field-label">Target IP</label><div class="field-wrap"><input type="text" v-model="netIp" class="field mono" placeholder="127.0.0.1" :disabled="isConnected"></div></div>
+              <div class="field-row"><label class="field-label">Target Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="8080" :disabled="isConnected"></div></div>
+            </template>
           </div>
+
+          <button @click="toggleConnection" :disabled="taskLocked" class="btn btn-primary btn-block" :class="{ 'is-connected': isConnected }">
+            <span v-if="!isConnected" class="dot dot--pulse"></span>
+            <span>{{ isConnected ? '断开' : '连接' }}</span>
+          </button>
         </div>
+      </Transition>
 
-        <!-- 设置面板主体（任务运行期间只读，避免边跑边改参数） -->
-        <section class="panel settings-card" :class="{ 'is-locked': taskLocked }">
+      <div class="rail-body custom-scrollbar">
+        <!-- TASK SETTINGS：非编辑态只读，双击进入编辑（控件与旧版参数/逻辑一致） -->
+        <section class="panel" :class="{ 'is-locked': taskLocked }" @dblclick="beginTaskSettingsEdit" :title="taskSettingsEditing ? '' : '双击进入编辑'">
           <div class="panel-head">
-            <span class="eyebrow">{{ mode === 'TASK' ? 'TASK' : mode }} settings</span>
-            <span class="conn-dot" :class="{ 'is-on': mode === 'DEVICE' ? devConnectedCount > 0 : isConnected }" :title="mode === 'DEVICE' ? (devConnectedCount > 0 ? devConnectedCount + ' 台已连接' : '没有已连接的设备') : (isConnected ? '已连接' : '未连接')"></span>
+            <span class="eyebrow">Task settings</span>
+            <div class="head-tools">
+              <span v-if="!taskSettingsEditing" class="micro">双击编辑</span>
+              <span class="conn-dot" :class="{ 'is-on': devConnectedCount > 0 }" :title="devConnectedCount > 0 ? devConnectedCount + ' 台已连接' : '没有已连接的设备'"></span>
+              <button v-if="taskSettingsEditing" class="btn btn-xs" @click.stop="taskSettingsEditing = false">完成</button>
+            </div>
           </div>
 
           <div class="panel-body">
-<div v-if="mode === 'DEVICE'" key="DEVICE" class="field-stack">
-              <div class="dev-head">
-                <span class="micro">Devices</span>
-                <button class="btn btn-xs" @click="openDevEditor()" :disabled="taskLocked" title="添加一台设备">+ 添加</button>
+            <!-- 只读摘要：供电设备 / 串口 / 日志 / 初始状态 / 异常暂停 / 时间与次数（两列，节省高度） -->
+            <div v-if="!taskSettingsEditing" class="meta-grid">
+              <div class="meta-cell">
+                <span class="meta-label">供电设备</span>
+                <span class="meta-value truncate" :title="selectedDeviceName || '未找到设备'">{{ selectedDeviceName || '未找到设备' }}</span>
               </div>
-              <div class="dev-list">
-                <div
-                  v-for="d in devList"
-                  :key="d.id"
-                  class="dev-card"
-                  :class="{ 'is-active': d.id === devSelectedId, 'is-connected': d.connected }"
-                  @click="selectDev(d)"
-                  @dblclick="openDevEditor(d)"
-                  :title="d.id === devSelectedId ? '当前选中的设备（双击编辑）' : '点击选中，双击编辑'"
-                >
-                  <span class="conn-dot" :class="{ 'is-on': d.connected, 'is-connecting': d.connecting }"></span>
-                  <div class="dev-card__text">
-                    <span class="dev-card__name truncate">{{ d.name }}</span>
-                    <span class="dev-card__addr mono truncate">{{ d.kind === 'ssh' ? 'SSH' : 'Serial' }} · {{ d.address }}</span>
-                    <span class="dev-card__detail mono truncate">{{ d.detail }}</span>
-                  </div>
-                  <button
-                    class="switch switch--mini dev-switch"
-                    :class="{ 'is-on': d.connected || d.connecting }"
-                    :disabled="taskLocked"
-                    @click.stop="toggleDevConnect(d)"
-                    :title="d.connected ? '断开' : '连接'"
-                  ><span class="switch-knob"><span></span></span></button>
-                </div>
-                <div v-if="devList.length === 0" class="dev-empty">
-                  还没有设备。点「+ 添加」新建一台——串口或 SSH。
-                </div>
+              <div class="meta-cell">
+                <span class="meta-label">供电串口</span>
+                <span class="meta-value mono">{{ selectedDevice?.port || '—' }}</span>
               </div>
-              <div class="hint-line">
-                每台设备独立连接、各自缓存输出；双击卡片可以改名、换端口或删除。
+              <div class="meta-cell">
+                <span class="meta-label">保存日志</span>
+                <span class="meta-value">
+                  <span class="chip" :class="taskConfig.saveLog ? 'is-ok' : 'is-off'">{{ taskConfig.saveLog ? '开' : '关' }}</span>
+                </span>
               </div>
-
-              <!-- 显示选项：Hex 显示 / 自动滚屏 -->
-              <div class="panel-sep">
-                <div class="micro">Display</div>
-                <label class="check-row">
-                  <input type="checkbox" v-model="showHex" class="check">
-                  <span>Hex 显示</span>
-                </label>
-                <label class="check-row">
-                  <input type="checkbox" v-model="autoScroll" class="check">
-                  <span>自动滚屏</span>
-                </label>
+              <div class="meta-cell">
+                <span class="meta-label">初始状态</span>
+                <span class="meta-value">
+                  <span class="chip" :class="taskConfig.initialState ? 'is-ok' : 'is-off'">{{ taskConfig.initialState ? '开' : '关' }}</span>
+                </span>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">异常暂停</span>
+                <span class="meta-value">
+                  <span class="chip" :class="taskConfig.abnormalPause ? 'is-ok' : 'is-off'">{{ taskConfig.abnormalPause ? '开' : '关' }}</span>
+                </span>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">运行时间</span>
+                <span class="meta-value">{{ taskConfig.waitSeconds }}<span class="stat-sub">秒</span></span>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">间隔时间</span>
+                <span class="meta-value">{{ taskConfig.delaySeconds }}<span class="stat-sub">秒</span></span>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">运行次数</span>
+                <span class="meta-value">{{ taskConfig.runCount }}<span class="stat-sub">次</span></span>
               </div>
             </div>
 
-            <div v-else-if="mode === 'NETWORK'" key="NETWORK" class="field-stack">
-              <div class="seg seg--sub">
-                <button v-for="opt in netModeTabs" :key="opt.key" @click="switchNetMode(opt.key)" :class="{ 'is-on': netMode === opt.key }">
-                  {{ opt.label }}
-                </button>
-              </div>
-
-              <template v-if="netMode === 'TCP_CLIENT'">
-                <div class="field-row"><label class="field-label">IP</label><div class="field-wrap"><input type="text" v-model="netIp" class="field mono" placeholder="127.0.0.1" :disabled="isConnected"></div></div>
-                <div class="field-row"><label class="field-label">Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="43211" :disabled="isConnected"></div></div>
-              </template>
-
-              <template v-else-if="netMode === 'TCP_SERVER'">
-                <div class="field-row"><label class="field-label">Local Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="8080" :disabled="isConnected"></div></div>
-              </template>
-
-              <template v-else>
-                <div class="field-row"><label class="field-label">Local Port</label><div class="field-wrap"><input type="text" v-model="udpLocalPort" class="field mono" placeholder="8081" :disabled="isConnected"></div></div>
-                <div class="panel-sep"></div>
-                <div class="field-row"><label class="field-label">Target IP</label><div class="field-wrap"><input type="text" v-model="netIp" class="field mono" placeholder="127.0.0.1" :disabled="isConnected"></div></div>
-                <div class="field-row"><label class="field-label">Target Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="8080" :disabled="isConnected"></div></div>
-              </template>
-            </div>
-
-            <!-- TASK：供电设备（读取 exe\config 目录的 pwr_dev.ini） -->
-            <div v-else-if="mode === 'TASK'" key="TASK" class="field-stack">
+            <!-- 编辑态：与旧版 TASK 面板一致（保存功耗已移除） -->
+            <div v-else class="field-stack">
               <div class="field-row">
                 <label class="field-label">供电设备</label>
                 <div class="field-wrap">
@@ -3136,10 +3117,6 @@ const writeNote = (text: string, color = 32) => {
                 <div class="setting-row">
                   <span class="setting-label">保存日志</span>
                   <button @click="toggleTaskFlag('saveLog')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.saveLog }" :title="taskConfig.saveLog ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.saveLog ? '开' : '关' }}</span></button>
-                </div>
-                <div class="setting-row">
-                  <span class="setting-label">保存功耗</span>
-                  <button disabled class="switch is-off" title="当前版本不支持：固定为关"><span class="switch-knob"></span><span class="switch-text">关</span></button>
                 </div>
                 <div class="setting-row">
                   <span class="setting-label">初始状态</span>
@@ -3175,8 +3152,61 @@ const writeNote = (text: string, color = 32) => {
           </div>
         </section>
 
-        <!-- TASK STATUS：只在 TASK 页显示 -->
-        <section v-if="mode === 'TASK'" class="panel">
+        <!-- DEVICE SETTINGS：固定 4 台的高度，超出的设备在框内上下滚动 -->
+        <section class="panel">
+          <div class="panel-head">
+            <span class="eyebrow">Device settings</span>
+            <button class="btn btn-xs" @click="openDevEditor()" :disabled="taskLocked" title="添加一台设备">+ 添加</button>
+          </div>
+          <div class="panel-body">
+            <div class="dev-list dev-list--limit custom-scrollbar">
+              <div
+                v-for="d in devList"
+                :key="d.id"
+                class="dev-card"
+                :class="{ 'is-active': d.id === devSelectedId, 'is-connected': d.connected }"
+                @click="selectDev(d)"
+                @dblclick="openDevEditor(d)"
+                :title="d.id === devSelectedId ? '当前选中的设备（双击编辑）' : '点击选中，双击编辑'"
+              >
+                <span class="conn-dot" :class="{ 'is-on': d.connected, 'is-connecting': d.connecting }"></span>
+                <div class="dev-card__text">
+                  <span class="dev-card__name truncate">{{ d.name }}</span>
+                  <span class="dev-card__addr mono truncate">{{ d.kind === 'ssh' ? 'SSH' : 'Serial' }} · {{ d.address }}</span>
+                  <span class="dev-card__detail mono truncate">{{ d.detail }}</span>
+                </div>
+                <button
+                  class="switch switch--mini dev-switch"
+                  :class="{ 'is-on': d.connected || d.connecting }"
+                  :disabled="taskLocked"
+                  @click.stop="toggleDevConnect(d)"
+                  :title="d.connected ? '断开' : '连接'"
+                ><span class="switch-knob"><span></span></span></button>
+              </div>
+              <div v-if="devList.length === 0" class="dev-empty">
+                还没有设备。点「+ 添加」新建一台——串口或 SSH。
+              </div>
+            </div>
+
+            <!-- 显示选项：Hex 显示 / 自动滚屏（横向排列，节省竖向空间） -->
+            <div class="panel-sep">
+              <div class="display-row">
+                <span class="micro">Display</span>
+                <label class="check-row">
+                  <input type="checkbox" v-model="showHex" class="check">
+                  <span>Hex 显示</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" v-model="autoScroll" class="check">
+                  <span>自动滚屏</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TASK STATUS：当前电流已删除 -->
+        <section class="panel">
           <div class="panel-head">
             <span class="eyebrow">Task status</span>
             <span class="status-pill" :class="taskRt.paused ? 'is-warn' : (taskRt.running ? 'is-live' : '')">{{ taskRt.paused ? 'PAUSED' : (taskRt.running ? 'RUN' : 'IDLE') }}</span>
@@ -3207,24 +3237,12 @@ const writeNote = (text: string, color = 32) => {
                 <template v-else>—</template>
               </span>
             </div>
-            <div class="stat-row" title="当前版本不支持电流采集：固定显示 NULL">
-              <span class="setting-label">当前电流</span>
-              <span class="chip is-off">NULL<span class="chip-unit">A</span></span>
-            </div>
             <div v-if="taskRt.paused" class="paused-note">
               <span class="paused-note__dot"></span>
               <span>{{ taskRt.message || '有命令未执行完，已暂停' }}</span>
             </div>
           </div>
         </section>
-      </div>
-
-      <!-- 连接：固定在左栏底部，始终可达；DEVICE 页每台设备有自己的开关，这里只在 NETWORK 下出现 -->
-      <div v-if="mode === 'NETWORK'" class="rail-foot">
-        <button @click="toggleConnection" :disabled="taskLocked" class="btn btn-primary btn-connect" :class="{ 'is-connected': isConnected, 'is-disabled': taskLocked }" :title="taskLocked ? '任务运行中，先停止任务再断开连接' : ''">
-          <span v-if="!isConnected" class="dot dot--pulse"></span>
-          <span>{{ isConnected ? '断开' : '连接' }}</span>
-        </button>
       </div>
     </aside>
 
@@ -3233,59 +3251,59 @@ const writeNote = (text: string, color = 32) => {
       <section class="panel rx-panel">
         <header class="panel-bar">
           <div class="bar-group">
-            <span class="eyebrow">RX monitor</span>
-            <span
-              v-if="mode === 'DEVICE' && devSelected"
-              class="dev-pill"
-              :class="{ 'is-on': devSelected.connected }"
-              :title="devSelected.connected ? '当前显示这台设备的输出' : '这台设备未连接'"
-            >{{ devSelected.name }}</span>
-            <span v-else-if="mode === 'TASK' && canStartTask" class="dev-pill is-on">任务：{{ devConnectedCount }} 台设备</span>
-            <div class="rx-search" :class="{ 'is-open': rxSearchOpen }">
-              <button
-                class="icon-btn rx-search-btn"
-                :class="{ 'is-on': rxSearchOpen }"
-                :disabled="showHex"
-                :title="showHex ? 'Hex 显示下不可搜索，切回 Text 再试' : '搜索接收日志（Enter 下一个 / Shift+Enter 上一个）'"
-                @click="toggleRxSearch"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.6-3.6"></path></svg>
-              </button>
-              <template v-if="rxSearchOpen">
-                <input
-                  ref="rxSearchInput"
-                  v-model="rxSearchQuery"
-                  class="rx-search-input mono"
-                  type="text"
-                  spellcheck="false"
-                  placeholder="搜索接收内容"
-                  @keydown.enter="onRxSearchEnter"
-                  @keydown.esc.prevent="closeRxSearch"
-                />
-                <span class="rx-search-count mono" :title="rxSearchHit ? `第 ${rxSearchHit.index} / ${rxSearchHit.total} 处` : '没有命中'">{{ rxSearchHit ? `${rxSearchHit.index}/${rxSearchHit.total}` : (rxSearchQuery ? '0/0' : '') }}</span>
-                <button class="rx-search-step" title="上一个（Shift+Enter）" @click="rxSearchStep(false)">↑</button>
-                <button class="rx-search-step" title="下一个（Enter）" @click="rxSearchStep(true)">↓</button>
-              </template>
-            </div>
-            <span v-if="isConnected && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
+      <span class="eyebrow">RX monitor</span>
+      <span
+        v-if="devSelected"
+        class="dev-pill"
+        :class="{ 'is-on': devSelected.connected }"
+        :title="devSelected.connected ? '当前显示这台设备的输出' : '这台设备未连接'"
+      >{{ devSelected.name }}</span>
+      <span v-else-if="taskRt.running" class="dev-pill is-on">任务：{{ devConnectedCount }} 台设备</span>
+      <div class="rx-search" :class="{ 'is-open': rxSearchOpen }">
+        <button
+          class="icon-btn rx-search-btn"
+          :class="{ 'is-on': rxSearchOpen }"
+          :disabled="showHex"
+          :title="showHex ? 'Hex 显示下不可搜索，切回 Text 再试' : '搜索接收日志（Enter 下一个 / Shift+Enter 上一个）'"
+          @click="toggleRxSearch"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.6-3.6"></path></svg>
+        </button>
+        <template v-if="rxSearchOpen">
+          <input
+            ref="rxSearchInput"
+            v-model="rxSearchQuery"
+            class="rx-search-input mono"
+            type="text"
+            spellcheck="false"
+            placeholder="搜索接收内容"
+            @keydown.enter="onRxSearchEnter"
+            @keydown.esc.prevent="closeRxSearch"
+          />
+          <span class="rx-search-count mono" :title="rxSearchHit ? `第 ${rxSearchHit.index} / ${rxSearchHit.total} 处` : '没有命中'">{{ rxSearchHit ? `${rxSearchHit.index}/${rxSearchHit.total}` : (rxSearchQuery ? '0/0' : '') }}</span>
+          <button class="rx-search-step" title="上一个（Shift+Enter）" @click="rxSearchStep(false)">↑</button>
+          <button class="rx-search-step" title="下一个（Enter）" @click="rxSearchStep(true)">↓</button>
+        </template>
+      </div>
+      <span v-if="isConnected && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
           </div>
           <div class="bar-group bar-group--end">
-            <div class="seg seg--xs">
-              <button @click="showChart = false" :class="{ 'is-on': !showChart }">Text</button>
-              <button disabled title="暂未开放" :class="{ 'is-on': showChart }">Plot</button>
-            </div>
-            <button
-              @click="showNotes = !showNotes"
-              class="switch switch--mini note-switch"
-              :class="{ 'is-on': showNotes }"
-              :title="showNotes ? '隐藏 TX / 命中 / 使能标记行' : '显示 TX / 命中 / 使能标记行'"
-            >
-              <span class="switch-knob"></span>
-              <span class="switch-text">{{ showNotes ? '标记' : '干净' }}</span>
-            </button>
-            <button @click="clearReceive" title="清空" class="icon-btn clear-btn">
-              <svg class="broom-icon" :class="{ 'broom-clicked': isBroomClicked }" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4-4 10-10a2.83 2.83 0 0 1 4 4L7 21Z"></path><path d="m11 9 4 4"></path><path d="M3 21h18"></path></svg>
-            </button>
+      <div class="seg seg--xs">
+        <button @click="showChart = false" :class="{ 'is-on': !showChart }">Text</button>
+        <button disabled title="暂未开放" :class="{ 'is-on': showChart }">Plot</button>
+      </div>
+      <button
+        @click="showNotes = !showNotes"
+        class="switch switch--mini note-switch"
+        :class="{ 'is-on': showNotes }"
+        :title="showNotes ? '隐藏 TX / 命中 / 使能标记行' : '显示 TX / 命中 / 使能标记行'"
+      >
+        <span class="switch-knob"></span>
+        <span class="switch-text">{{ showNotes ? '标记' : '干净' }}</span>
+      </button>
+      <button @click="clearReceive" title="清空" class="icon-btn clear-btn">
+        <svg class="broom-icon" :class="{ 'broom-clicked': isBroomClicked }" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4-4 10-10a2.83 2.83 0 0 1 4 4L7 21Z"></path><path d="m11 9 4 4"></path><path d="M3 21h18"></path></svg>
+      </button>
           </div>
         </header>
 
@@ -3295,58 +3313,58 @@ const writeNote = (text: string, color = 32) => {
         <!-- 文本模式：终端视图（xterm，全屏程序也能正确显示）；Hex 模式回到字节 dump -->
         <div v-show="!showChart && !showHex" ref="termHost" class="rx-term"></div>
         <textarea v-if="showHex"
-                  ref="logWindowRef"
-                  readonly
-                  class="rx-text custom-scrollbar"
-                  :value="receivedData"
-                  :placeholder="RX_HINT"
-                  @keydown="onRxKeydown"
-                  @paste="onRxPaste"></textarea>
+            ref="logWindowRef"
+            readonly
+            class="rx-text custom-scrollbar"
+            :value="receivedData"
+            :placeholder="RX_HINT"
+            @keydown="onRxKeydown"
+            @paste="onRxPaste"></textarea>
       </section>
 
       <!-- TX EDITOR（可折叠；展开/收起按钮固定在整列最下方） -->
       <section class="tx" :class="showTxEditor ? 'is-open' : 'is-closed'">
         <div class="panel tx-card">
           <header class="tx-bar">
-            <div class="bar-group">
-              <span class="eyebrow">TX editor</span>
-              <label class="check-row check-row--inline">
-                <input type="checkbox" v-model="hexSend" class="check">
-                <span>Hex Send</span>
-              </label>
+      <div class="bar-group">
+        <span class="eyebrow">TX editor</span>
+        <label class="check-row check-row--inline">
+          <input type="checkbox" v-model="hexSend" class="check">
+          <span>Hex Send</span>
+        </label>
+      </div>
+      <div class="bar-group bar-group--end">
+        <div class="relative" :class="{ 'is-muted': hexSend }">
+          <button @click="showEolDropdown = !showEolDropdown" class="eol-btn" :class="{ 'is-on': showEolDropdown }">
+            <span class="eol-label">EOL</span>
+            <span class="eol-value mono">{{ currentEolLabel }}</span>
+            <svg class="chev" :class="{ 'is-open': showEolDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </button>
+          <div v-if="showEolDropdown" @click="showEolDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
+          <Transition name="slide-fade">
+            <div v-if="showEolDropdown" class="menu menu--up">
+              <button v-for="opt in eolOptions" :key="opt.value" @click="selectEol(opt.value as any)" class="menu-item mono" :class="{ 'is-on': lineEndingMode === opt.value }">
+                <span>{{ opt.label }}</span>
+                <span v-if="lineEndingMode === opt.value" class="menu-tick">✓</span>
+              </button>
             </div>
-            <div class="bar-group bar-group--end">
-              <div class="relative" :class="{ 'is-muted': hexSend }">
-                <button @click="showEolDropdown = !showEolDropdown" class="eol-btn" :class="{ 'is-on': showEolDropdown }">
-                  <span class="eol-label">EOL</span>
-                  <span class="eol-value mono">{{ currentEolLabel }}</span>
-                  <svg class="chev" :class="{ 'is-open': showEolDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                </button>
-                <div v-if="showEolDropdown" @click="showEolDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                <Transition name="slide-fade">
-                  <div v-if="showEolDropdown" class="menu menu--up">
-                    <button v-for="opt in eolOptions" :key="opt.value" @click="selectEol(opt.value as any)" class="menu-item mono" :class="{ 'is-on': lineEndingMode === opt.value }">
-                      <span>{{ opt.label }}</span>
-                      <span v-if="lineEndingMode === opt.value" class="menu-tick">✓</span>
-                    </button>
-                  </div>
-                </Transition>
-              </div>
-            </div>
+          </Transition>
+        </div>
+      </div>
           </header>
 
           <!-- 单行输入：编辑后回车发送，↑ / ↓ 翻历史 -->
           <div class="tx-input-row">
-            <input ref="txInputRef"
-                   v-model="sendInput"
-                   type="text"
-                   spellcheck="false"
-                   autocomplete="off"
-                   class="tx-input mono"
-                   :placeholder="hexSend ? '输入 Hex（如 AA BB CC）后回车发送' : '输入内容后回车发送，↑ / ↓ 翻历史'"
-                   @keydown.enter.prevent="handleSend"
-                   @keydown.up.prevent="txHistoryPrev"
-                   @keydown.down.prevent="txHistoryNext" />
+      <input ref="txInputRef"
+             v-model="sendInput"
+             type="text"
+             spellcheck="false"
+             autocomplete="off"
+             class="tx-input mono"
+             :placeholder="hexSend ? '输入 Hex（如 AA BB CC）后回车发送' : '输入内容后回车发送，↑ / ↓ 翻历史'"
+             @keydown.enter.prevent="handleSend"
+             @keydown.up.prevent="txHistoryPrev"
+             @keydown.down.prevent="txHistoryNext" />
           </div>
         </div>
       </section>
@@ -3363,74 +3381,74 @@ const writeNote = (text: string, color = 32) => {
       <header class="cmd-head">
         <div class="cmd-head-row">
           <div class="cmd-head-title">
-            <span class="eyebrow">Auto cmd</span>
-            <span class="count-pill mono">{{ autoCmds.length }}</span>
+      <span class="eyebrow">Auto cmd</span>
+      <span class="count-pill mono">{{ autoCmds.length }}</span>
           </div>
           <!-- 命令集合：默认那套就是原来的 auto_cmd.txt，其余各占 auto_cmds 下的一个文件 -->
           <div class="cmd-set-wrap">
-            <select v-model="autoCmdSetName"
-                    class="set-select mono"
-                    :disabled="taskLocked || autoCmdSets.length === 0"
-                    :title="`命令集合：${autoCmdSetName}（切换后整份列表替换，当前集合会被记住）`"
-                    @change="switchAutoCmdSet">
-              <option v-for="s in autoCmdSets" :key="s.name" :value="s.name">{{ s.name }}</option>
-            </select>
-            <button type="button"
-                    class="cmd-set-btn"
-                    :class="{ 'is-on': autoCmdNewSetOpen }"
-                    :disabled="taskLocked"
-                    :title="autoCmdNewSetOpen ? '收起新建' : '新建一套命令集合'"
-                    @click="toggleAutoCmdNewSet">
-              <svg v-if="!autoCmdNewSetOpen" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-              <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-            </button>
-            <button type="button"
-                    class="cmd-set-btn cmd-set-btn--danger"
-                    :disabled="taskLocked || !canDeleteAutoCmdSet"
-                    :title="canDeleteAutoCmdSet ? '删除当前这套命令集合' : '默认集合不能删除'"
-                    @click="autoCmdSetDeleteAsk = true">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
-            </button>
+      <select v-model="autoCmdSetName"
+              class="set-select mono"
+              :disabled="taskLocked || autoCmdSets.length === 0"
+              :title="`命令集合：${autoCmdSetName}（切换后整份列表替换，当前集合会被记住）`"
+              @change="switchAutoCmdSet">
+        <option v-for="s in autoCmdSets" :key="s.name" :value="s.name">{{ s.name }}</option>
+      </select>
+      <button type="button"
+              class="cmd-set-btn"
+              :class="{ 'is-on': autoCmdNewSetOpen }"
+              :disabled="taskLocked"
+              :title="autoCmdNewSetOpen ? '收起新建' : '新建一套命令集合'"
+              @click="toggleAutoCmdNewSet">
+        <svg v-if="!autoCmdNewSetOpen" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <button type="button"
+              class="cmd-set-btn cmd-set-btn--danger"
+              :disabled="taskLocked || !canDeleteAutoCmdSet"
+              :title="canDeleteAutoCmdSet ? '删除当前这套命令集合' : '默认集合不能删除'"
+              @click="autoCmdSetDeleteAsk = true">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+      </button>
           </div>
         </div>
 
         <!-- 新建集合：名字直接当文件名，非法字符后端会拒绝；错误就地显示，不弹窗打断 -->
         <div v-if="autoCmdNewSetOpen" class="cmd-set-new">
           <div class="cmd-set-new-row">
-            <input ref="autoCmdNewSetRef"
-                   v-model="autoCmdNewSetName"
-                   class="field mono"
-                   maxlength="32"
-                   placeholder="新集合名，如 板卡A"
-                   title="最多 32 个字符，不能包含 \ / : * ? &quot; < > |"
-                   @keydown.enter.prevent="confirmCreateAutoCmdSet"
-                   @keydown.esc.prevent="closeAutoCmdNewSet"
-                   @input="autoCmdSetErr = ''" />
-            <button @click="confirmCreateAutoCmdSet"
-                    :disabled="!autoCmdNewSetName.trim()"
-                    class="btn btn-xs btn-primary">创建</button>
-            <button @click="closeAutoCmdNewSet" class="btn btn-xs btn-ghost">取消</button>
+      <input ref="autoCmdNewSetRef"
+             v-model="autoCmdNewSetName"
+             class="field mono"
+             maxlength="32"
+             placeholder="新集合名，如 板卡A"
+             title="最多 32 个字符，不能包含 \ / : * ? &quot; < > |"
+             @keydown.enter.prevent="confirmCreateAutoCmdSet"
+             @keydown.esc.prevent="closeAutoCmdNewSet"
+             @input="autoCmdSetErr = ''" />
+      <button @click="confirmCreateAutoCmdSet"
+              :disabled="!autoCmdNewSetName.trim()"
+              class="btn btn-xs btn-primary">创建</button>
+      <button @click="closeAutoCmdNewSet" class="btn btn-xs btn-ghost">取消</button>
           </div>
           <p v-if="autoCmdSetErr" class="cmd-set-err">{{ autoCmdSetErr }}</p>
         </div>
 
         <div class="cmd-actions">
           <button @click="addAutoCmd"
-                  :disabled="taskLocked"
-                  class="btn btn-xs btn-accent"
-                  title="新增一条命令（有选中时插入到该条上方）">新增</button>
+            :disabled="taskLocked"
+            class="btn btn-xs btn-accent"
+            title="新增一条命令（有选中时插入到该条上方）">新增</button>
           <button @click="removeAutoCmd"
-                  :disabled="autoCmdSelected < 0 || taskLocked"
-                  class="btn btn-xs btn-ghost"
-                  title="删除选中的命令">删除</button>
+            :disabled="autoCmdSelected < 0 || taskLocked"
+            class="btn btn-xs btn-ghost"
+            title="删除选中的命令">删除</button>
           <button @click="importAutoCmds"
-                  :disabled="taskLocked"
-                  class="btn btn-xs btn-ghost"
-                  title="从 txt 文件导入命令（覆盖当前集合）">导入</button>
+            :disabled="taskLocked"
+            class="btn btn-xs btn-ghost"
+            title="从 txt 文件导入命令（覆盖当前集合）">导入</button>
           <button @click="exportAutoCmds"
-                  :disabled="taskLocked"
-                  class="btn btn-xs btn-ghost"
-                  title="把当前集合导出到指定路径">导出</button>
+            :disabled="taskLocked"
+            class="btn btn-xs btn-ghost"
+            title="把当前集合导出到指定路径">导出</button>
         </div>
       </header>
 
@@ -3438,15 +3456,15 @@ const writeNote = (text: string, color = 32) => {
       <Transition name="modal-fade">
         <div v-if="autoCmdSetDeleteAsk" class="modal-backdrop modal-backdrop--top">
           <div class="modal modal--msg" @click.stop>
-            <div class="modal-head">
-              <div class="modal-title">删除命令集合</div>
-              <button @click="autoCmdSetDeleteAsk = false" class="modal-x" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
-            </div>
-            <div class="modal-body">「{{ autoCmdSetName }}」这套命令会从磁盘删除，删掉后不能恢复；默认那套不受影响。</div>
-            <div class="modal-foot modal-foot--end">
-              <button @click="autoCmdSetDeleteAsk = false" class="btn">取消</button>
-              <button @click="confirmDeleteAutoCmdSet" class="btn btn-primary">删除</button>
-            </div>
+      <div class="modal-head">
+        <div class="modal-title">删除命令集合</div>
+        <button @click="autoCmdSetDeleteAsk = false" class="modal-x" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+      </div>
+      <div class="modal-body">「{{ autoCmdSetName }}」这套命令会从磁盘删除，删掉后不能恢复；默认那套不受影响。</div>
+      <div class="modal-foot modal-foot--end">
+        <button @click="autoCmdSetDeleteAsk = false" class="btn">取消</button>
+        <button @click="confirmDeleteAutoCmdSet" class="btn btn-primary">删除</button>
+      </div>
           </div>
         </div>
       </Transition>
@@ -3456,27 +3474,27 @@ const writeNote = (text: string, color = 32) => {
            :class="{ 'is-locked': taskLocked }"
            @click.self="autoCmdSelected = -1">
         <button v-for="(cmd, i) in autoCmds" :key="i"
-                @click="autoCmdSelected = i"
-                @dblclick="openAutoCmdDialog(i)"
-                :title="`${cmd.type} ${cmd.text}`"
-                class="cmd-row"
-                :class="[
-                  taskRt.running && taskRt.cmdIndex === i
-                    ? (taskRt.cmdPhase === 'wait' ? 'is-live is-wait' : 'is-live')
-                    : '',
-                  autoCmdSelected === i ? 'is-selected' : ''
-                ]">
+          @click="autoCmdSelected = i"
+          @dblclick="openAutoCmdDialog(i)"
+          :title="`${cmd.type} ${cmd.text}`"
+          class="cmd-row"
+          :class="[
+            taskRt.running && taskRt.cmdIndex === i
+              ? (taskRt.cmdPhase === 'wait' ? 'is-live is-wait' : 'is-live')
+              : '',
+            autoCmdSelected === i ? 'is-selected' : ''
+          ]">
           <span class="cmd-num mono">{{ i + 1 }}</span>
           <!-- TX / RX 标志：TX 绿色、RX 红色，与序号、命令文本都能区分开 -->
           <span class="cmd-type" :class="cmd.type === 'RX' ? 'is-rx' : 'is-tx'">{{ cmd.type }}</span>
           <span class="cmd-text mono">{{ cmd.text }}</span>
           <!-- 行尾数字：固定两位（00 ~ 99）；运行到该条时用倒计时覆盖显示 -->
           <span class="cmd-count mono"
-                :class="taskRt.running && taskRt.cmdIndex === i && taskRt.cmdPhase === 'wait' ? 'is-live' : ''"
-                :title="taskRt.running && taskRt.cmdIndex === i ? '间隔倒计时' : '双击命令可修改（含延时）'">
-            {{ taskRt.running && taskRt.cmdIndex === i && taskRt.cmdPhase === 'wait'
-              ? String(taskRt.cmdCountdown)
-              : formatCmdNumber(cmd.number) }}
+          :class="taskRt.running && taskRt.cmdIndex === i && taskRt.cmdPhase === 'wait' ? 'is-live' : ''"
+          :title="taskRt.running && taskRt.cmdIndex === i ? '间隔倒计时' : '双击命令可修改（含延时）'">
+      {{ taskRt.running && taskRt.cmdIndex === i && taskRt.cmdPhase === 'wait'
+        ? String(taskRt.cmdCountdown)
+        : formatCmdNumber(cmd.number) }}
           </span>
         </button>
         <div v-if="autoCmds.length === 0" @click="autoCmdSelected = -1" class="cmd-empty">
@@ -3506,9 +3524,9 @@ const writeNote = (text: string, color = 32) => {
           :disabled="taskRt.running"
           class="field field--ip mono"
           :class="{
-            'is-ping': taskRt.pingState === 'running',
-            'is-ping-fail': taskRt.pingState === 'fail' && taskConfig.abnormalPause && taskRt.running,
-            'is-ping-flash': pingFlash
+      'is-ping': taskRt.pingState === 'running',
+      'is-ping-fail': taskRt.pingState === 'fail' && taskConfig.abnormalPause && taskRt.running,
+      'is-ping-flash': pingFlash
           }"
           placeholder="192.168.1.10"
           spellcheck="false"
@@ -3527,38 +3545,38 @@ const writeNote = (text: string, color = 32) => {
       <div class="run-foot" :class="{ 'run-foot--paused': taskRt.paused }">
         <div class="run-ring" :class="taskRt.paused ? 'run-ring--paused' : (taskRt.running ? 'run-ring--running' : 'run-ring--idle')">
           <template v-if="taskRt.paused">
-            <button @click="endTask" class="btn btn-warn" :disabled="taskBusy" title="结束任务：掉电并结束整个任务">结束任务</button>
-            <button @click="skipRound" class="btn btn-primary" :disabled="taskBusy" title="跳过本轮：本轮流不计数，掉电后等间隔再跑下一轮">跳过本轮</button>
+      <button @click="endTask" class="btn btn-warn" :disabled="taskBusy" title="结束任务：掉电并结束整个任务">结束任务</button>
+      <button @click="skipRound" class="btn btn-primary" :disabled="taskBusy" title="跳过本轮：本轮流不计数，掉电后等间隔再跑下一轮">跳过本轮</button>
           </template>
           <template v-else>
-            <!-- 流光用 SVG 描边 + pathLength 归一化：整圈按弧长匀速跑，长短边不会有快慢差 -->
-            <svg v-if="taskRt.running" class="run-ring__svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="runRingGrad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="rgba(255,255,255,0.35)" />
-                  <stop offset="45%" stop-color="var(--col-primary)" />
-                  <stop offset="100%" stop-color="#ffffff" />
-                </linearGradient>
-              </defs>
-              <!-- 底圈：让边框始终是“一圈环”，不至于在暗处看不见 -->
-              <rect x="1.5" y="1.5" width="97" height="97" rx="6" ry="6" fill="none"
-                    stroke="rgba(255,255,255,0.30)" stroke-width="2.5" vector-effect="non-scaling-stroke" />
-              <!-- 高光段：沿整圈匀速流动 -->
-              <rect x="1.5" y="1.5" width="97" height="97" rx="6" ry="6" fill="none"
-                    stroke="url(#runRingGrad)" stroke-width="2.5" stroke-linecap="round"
-                    pathLength="100" stroke-dasharray="20 80" vector-effect="non-scaling-stroke"
-                    class="run-ring__dash" />
-            </svg>
-            <button @click="toggleAutoRun"
-                    :disabled="!taskRt.running && !canStartTask"
-                    class="run-btn"
-                    :class="[
-                      taskRt.running ? 'is-running' : '',
-                      !taskRt.running && !canStartTask ? 'is-disabled' : ''
-                    ]"
-                    :title="!taskRt.running && !canStartTask ? '请先在 DEVICE 页连接至少一台设备' : (taskRt.running ? '停止任务' : '开始任务')">
-              {{ taskRt.running ? '停止' : '启动' }}
-            </button>
+      <!-- 流光用 SVG 描边 + pathLength 归一化：整圈按弧长匀速跑，长短边不会有快慢差 -->
+      <svg v-if="taskRt.running" class="run-ring__svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="runRingGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="rgba(255,255,255,0.35)" />
+            <stop offset="45%" stop-color="var(--col-primary)" />
+            <stop offset="100%" stop-color="#ffffff" />
+          </linearGradient>
+        </defs>
+        <!-- 底圈：让边框始终是“一圈环”，不至于在暗处看不见 -->
+        <rect x="1.5" y="1.5" width="97" height="97" rx="6" ry="6" fill="none"
+              stroke="rgba(255,255,255,0.30)" stroke-width="2.5" vector-effect="non-scaling-stroke" />
+        <!-- 高光段：沿整圈匀速流动 -->
+        <rect x="1.5" y="1.5" width="97" height="97" rx="6" ry="6" fill="none"
+              stroke="url(#runRingGrad)" stroke-width="2.5" stroke-linecap="round"
+              pathLength="100" stroke-dasharray="20 80" vector-effect="non-scaling-stroke"
+              class="run-ring__dash" />
+      </svg>
+      <button @click="toggleAutoRun"
+              :disabled="!taskRt.running && !canStartTask"
+              class="run-btn"
+              :class="[
+                taskRt.running ? 'is-running' : '',
+                !taskRt.running && !canStartTask ? 'is-disabled' : ''
+              ]"
+              :title="!taskRt.running && !canStartTask ? '请先在 DEVICE 页连接至少一台设备' : (taskRt.running ? '停止任务' : '开始任务')">
+        {{ taskRt.running ? '停止' : '启动' }}
+      </button>
           </template>
         </div>
       </div>
@@ -4264,6 +4282,26 @@ const writeNote = (text: string, color = 32) => {
 /* 设备少时也保留 4 台的高度（4×46 + 3×6 ≈ 200），
    DISPLAY 固定在这一段下面；设备多出来的部分继续往下排，界面拉高才看得到第 5 台起。 */
 .dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 252px; }
+/* DEVICE SETTINGS：只保留 4 台设备的高度，第 5 台起在框内上下滚动 */
+.dev-list--limit {
+  min-height: 0;
+  max-height: 256px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.head-tools { display: flex; align-items: center; gap: 8px; }
+/* TASK SETTINGS 只读摘要：两列小卡片，比单行 8 行更省高度 */
+.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; }
+.meta-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 4px 7px; border-radius: 6px; background: rgba(127, 127, 127, 0.06); }
+.meta-label { font-size: 9.5px; letter-spacing: .05em; color: var(--text-sub); }
+.meta-value { font-size: 11.5px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* DISPLAY：Hex 显示 / 自动滚屏 与标题同一行 */
+.display-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.display-row .micro { margin: 0; margin-right: 2px; }
+.popover--net { padding: 0 12px 12px; }
+.popover--net .seg { margin-top: 10px; }
+.popover--net .field-stack { margin-top: 10px; }
+.popover--net .btn-block { margin-top: 12px; }
 .dev-card {
   display: flex; align-items: center; gap: 7px;
   padding: 6px 8px; border-radius: 7px;

@@ -1,4 +1,4 @@
-# AutoDebugSystem
+﻿# AutoDebugSystem
 
 一套用于**嵌入式板卡自动调试 / 老化测试**的工具集，由两个互相配合的部分组成：
 
@@ -65,8 +65,9 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
 
 基于 **Wails v2 + Go + Vue 3** 的桌面工具（前端为单文件 `frontend/src/App.vue`），窗口标题为 `SerialMateX --MakeConcept`，左侧配置、中间收发、右侧命令面板：
 
-* **DEVICE**：多设备页，竖向列出 `devices.ini` 里的设备。每台可选**串口**（端口 / 波特率 / 数据位 / 停止位 / 校验位）或 **SSH**（IP / 端口 / 用户名 / 密码，登录后是常驻的 Linux 交互 shell）。开关只连/断这一台，双击卡片改名字与参数；选中哪台，RX MONITOR 就显示哪台的输出，并把它缓冲区里的历史整体回放（每台 8 MiB）；标题栏里带当前设备名的 pill；
-* **NETWORK**（左上角 `≡` 菜单）：TCP Client / TCP Server / UDP；
+* **左侧栏**：固定三块，没有 DEVICE / TASK / NETWORK 标签——顶部是 **TASK SETTINGS**（摘要态 + 双击编辑），中间是 **DEVICE SETTINGS**（列表只保留 4 台高度、更多在框内滚动，`Display` 的 `Hex 显示` / `自动滚屏` 横向一行），底部是 **TASK STATUS**（当前轮次 / 正常次数 / 电源状态 / 下一动作）；
+* **DEVICE**（左侧中段）：竖向列出 `devices.ini` 里的设备。每台可选**串口**（端口 / 波特率 / 数据位 / 停止位 / 校验位）或 **SSH**（IP / 端口 / 用户名 / 密码，登录后是常驻的 Linux 交互 shell）。开关只连/断这一台，双击卡片改名字与参数；选中哪台，RX MONITOR 就显示哪台的输出，并把它缓冲区里的历史整体回放（每台 8 MiB）；标题栏里带当前设备名的 pill；
+* **NETWORK**（左上角地球图标弹层）：TCP Client / TCP Server / UDP；
 * **RX MONITOR**：终端视图（xterm.js，回滚 50000 行，能正确显示 `minicom`/`top` 这类全屏程序与 `grep --color` 的颜色；全屏程序退出后，进去之前的输出仍留在回滚里，不会像以前那样一退 minicom 就「清场」）。直接键入即发送：`Enter` 跟随右上角 `EOL` 设置、方向键 / `PgUp` / `PgDn` / `Esc` 原样转发转义序列（由下位机解释）、`Ctrl+C` 无选区时发 `0x03`、有选区时复制、`Ctrl+Shift+C` 复制选区、`Ctrl+V` 粘贴并按行发送；标题栏的放大镜用来搜接收日志——输入即跳到第一处命中（全部命中高亮），`Enter` / `Shift+Enter` 前后翻，`Esc` 收起；标题栏右侧的「标记 / 干净」开关控制是否显示 TX / 命中 / 使能这些标记行——**默认干净**（只留设备原始输出），切换后状态写进 `task_config.ini` 的 `ShowNotes`，重启后保持；
 * **窗口**：启动与最小尺寸均为 1280×820——终端至少要 80 列才能正确显示 `minicom` 这类全屏程序，再窄就会折行；
 * **TX EDITOR**：单行输入、回车发送、`↑/↓` 历史，底部细长按钮展开 / 收起；
@@ -76,12 +77,13 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
   * **RX 可写多段期望**：用 `{AND}` 连接，例 `RX Width x2{AND}Speed 8GT/s 00` —— 各段在运行时间内都出现过即算命中，顺序不限；
   * `新增`（选中时插到该条上方）/ `删除` / `导入`（读 `.txt` 覆盖列表），内容实时写入 `auto_cmd.txt`；
   * 底部 `启动` / `停止`：运行时按钮外围有顺时针匀速流光，停止时为呼吸灯；
-* **TASK**（左侧 `TASK` 页）：
-  * 供电设备（来自 `pwr_dev.ini`，可在弹窗里增删改：设备名 / COM 口 / PWR-ON / PWR-OFF 十六进制序列）；
+* **TASK SETTINGS**（左侧顶块，双击编辑，运行中锁定）：
+  * 摘要态：供电设备、供电串口、保存日志、初始状态、异常暂停、运行时间、间隔时间、运行次数；
+  * 编辑态：供电设备（来自 `pwr_dev.ini`，可在弹窗里增删改：设备名 / COM 口 / PWR-ON / PWR-OFF 十六进制序列）；
   * 开关：`保存日志`、`初始状态`、`异常暂停`；参数：`运行时间` / `间隔时间` / `运行次数`（点击数字弹窗修改，实时写 `task_config.ini`）；
   * 启动后按“上电 → 逐条执行命令（RX 等匹配、TX 发送、按数字延时）→ 运行时间到掉电 → 等待间隔时间 → 下一轮”循环，共跑 `运行次数` 轮；
   * 任务会同时驱动 DEVICE 页里**所有已连接的设备**（每台独立判定）：只要有一台没通过且勾了 `异常暂停`，就停下保留现场，暂停原因里带设备名；
-  * **TASK STATUS** 实时显示：当前轮次、正常次数、电源状态、`N 秒后上电/掉电`、当前电流；
+  * **TASK STATUS** 实时显示：当前轮次、正常次数、电源状态、`N 秒后上电/掉电`；
   * `保存日志` 会把上电/掉电标识（`*` 包围）与被测设备串口内容写入 `DEBUGLOG_YYYY-MM-DD_HH-MM-SS.log`（多台设备时每台各写 `DEBUGLOG_<时间戳>_<设备名>.log`，任务总结也写在各自的日志末尾），写入即关闭，文件不被独占；
 * **一键换肤**（标题右侧图层图标）：内置 8 套外观，默认 `Spatial`：
 
@@ -131,7 +133,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.10.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.11.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -183,7 +185,7 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 ```powershell
 # 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
 powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
-# 产出 SerialMateX\build\bin\SerialMateX-v0.1.10.exe
+# 产出 SerialMateX\build\bin\SerialMateX-v0.1.11.exe
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；
@@ -202,4 +204,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
 3. 打开上位机 `SerialMateX`，在 `SERIAL` 页连下位机的第 3 个 COM 口，先发 `help` 确认命令行正常；
 4. 切到 `TASK` 页配置设备与参数，`AUTO CMD` 里写好命令序列，点右下角 `启动` 开始自动测试。
 
-> 已知限制：`保存功耗` 与 `当前电流` 在当前版本置为不可用（固定 `关` / `NULL`），接口与 UI 位置保留，后续接入采样后即可启用。
+> 已知限制：`保存功耗` 已从界面移除、`当前电流` 行已删除，后端采样接口保留，后续接入采样后可再恢复。
