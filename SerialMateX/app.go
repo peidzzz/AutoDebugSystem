@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strings"
 	"sync"
@@ -21,11 +20,8 @@ import (
 type ConnectionType string
 
 const (
-	TypeSerial    ConnectionType = "SERIAL"
-	TypeTcpClient ConnectionType = "TCP_CLIENT"
-	TypeTcpServer ConnectionType = "TCP_SERVER"
-	TypeUdp       ConnectionType = "UDP"
-	TypeJLink     ConnectionType = "JLINK" // 新增 JLink 类型
+	TypeSerial ConnectionType = "SERIAL"
+	TypeJLink  ConnectionType = "JLINK" // 新增 JLink 类型
 )
 
 // App struct
@@ -51,12 +47,6 @@ type App struct {
 	// 电源串口（只写不读，任务运行期间打开）
 	pwrPort io.WriteCloser
 	pwrMu   sync.Mutex
-
-	// 网络资源
-	netConn     net.Conn       // 用于 TCP Client, active TCP Server conn
-	netListener net.Listener   // 用于 TCP Server
-	udpConn     net.PacketConn // 用于 UDP
-	udpRemote   net.Addr       // UDP 远程地址 (用于发送)
 
 	// RTT 资源
 	jlinkConn *jlink.JLinkWrapper
@@ -301,162 +291,6 @@ func (a *App) jlinkReadLoop() {
 	}
 }
 
-// OpenTcpClient 连接 TCP 服务端
-func (a *App) OpenTcpClient(ip string, port string) string {
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
-
-	if a.isConnected {
-		return "Already connected"
-	}
-
-	address := net.JoinHostPort(ip, port)
-	conn, err := net.DialTimeout("tcp", address, 3*time.Second)
-	if err != nil {
-		return fmt.Sprintf("Connect error: %v", err)
-	}
-
-	a.netConn = conn
-	a.connType = TypeTcpClient
-	a.startReadLoop(conn)
-
-	return "Success"
-}
-
-// OpenTcpServer 开启 TCP 服务端
-func (a *App) OpenTcpServer(port string) string {
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
-
-	if a.isConnected {
-		return "Already connected"
-	}
-
-	listener, err := net.Listen("tcp", ":"+port)
-	if err != nil {
-		return fmt.Sprintf("Listen error: %v", err)
-	}
-
-	a.netListener = listener
-	a.connType = TypeTcpServer
-	a.isConnected = true
-	a.readStopChan = make(chan struct{})
-
-	go func() {
-		for {
-			select {
-			case <-a.readStopChan:
-				return
-			default:
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-
-				a.mutex.Lock()
-				if a.netConn != nil {
-					a.netConn.Close()
-				}
-				a.netConn = conn
-				a.mutex.Unlock()
-
-				runtime.EventsEmit(a.ctx, "sys-msg", fmt.Sprintf("Client connected: %s", conn.RemoteAddr().String()))
-				go a.handleTcpConnection(conn)
-			}
-		}
-	}()
-
-	return "Success"
-}
-
-func (a *App) handleTcpConnection(conn net.Conn) {
-	buff := make([]byte, 4096)
-	for {
-		n, err := conn.Read(buff)
-		if err != nil {
-			a.mutex.Lock()
-			if a.netConn == conn {
-				a.netConn = nil
-			}
-			a.mutex.Unlock()
-			return
-		}
-		if n > 0 {
-			dataToSend := make([]byte, n)
-			copy(dataToSend, buff[:n])
-			runtime.EventsEmit(a.ctx, "serial-data", dataToSend)
-		}
-	}
-}
-
-// OpenUdp 开启 UDP
-func (a *App) OpenUdp(localPort string, remoteIp string, remotePort string) string {
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
-
-	if a.isConnected {
-		return "Already connected"
-	}
-
-	lAddrStr := ":" + localPort
-	conn, err := net.ListenPacket("udp", lAddrStr)
-	if err != nil {
-		return fmt.Sprintf("UDP Listen error: %v", err)
-	}
-
-	var rAddr net.Addr
-	if remoteIp != "" && remotePort != "" {
-		rAddr, err = net.ResolveUDPAddr("udp", net.JoinHostPort(remoteIp, remotePort))
-		if err != nil {
-			conn.Close()
-			return fmt.Sprintf("Remote Addr error: %v", err)
-		}
-	}
-
-	a.udpConn = conn
-	a.udpRemote = rAddr
-	a.connType = TypeUdp
-	a.isConnected = true
-	a.readStopChan = make(chan struct{})
-
-	go func() {
-		buff := make([]byte, 4096)
-		for {
-			select {
-			case <-a.readStopChan:
-				return
-			default:
-				conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-				n, addr, err := conn.ReadFrom(buff)
-				if err != nil {
-					if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
-						continue
-					}
-					if a.isConnected {
-						runtime.EventsEmit(a.ctx, "serial-error", err.Error())
-					}
-					return
-				}
-
-				a.mutex.Lock()
-				if a.udpRemote == nil {
-					a.udpRemote = addr
-					runtime.EventsEmit(a.ctx, "sys-msg", fmt.Sprintf("Remote set to: %s", addr.String()))
-				}
-				a.mutex.Unlock()
-
-				if n > 0 {
-					dataToSend := make([]byte, n)
-					copy(dataToSend, buff[:n])
-					runtime.EventsEmit(a.ctx, "serial-data", dataToSend)
-				}
-			}
-		}
-	}()
-
-	return "Success"
-}
-
 // --- 通用方法 ---
 
 // 串口收到的数据不再一包一条事件：设备狂吐时 WebView 的消息队列会被撑爆，
@@ -579,26 +413,6 @@ func (a *App) Close() string {
 			a.jlinkConn.Close()
 			a.jlinkConn = nil
 		}
-	case TypeTcpClient:
-		if a.netConn != nil {
-			err = a.netConn.Close()
-			a.netConn = nil
-		}
-	case TypeTcpServer:
-		if a.netListener != nil {
-			err = a.netListener.Close()
-			a.netListener = nil
-		}
-		if a.netConn != nil {
-			a.netConn.Close()
-			a.netConn = nil
-		}
-	case TypeUdp:
-		if a.udpConn != nil {
-			err = a.udpConn.Close()
-			a.udpConn = nil
-			a.udpRemote = nil
-		}
 	}
 
 	if err != nil {
@@ -627,18 +441,6 @@ func (a *App) SendData(data string) string {
 	case TypeJLink:
 		if a.jlinkConn != nil {
 			_, err = a.jlinkConn.WriteRTT(payload)
-		}
-	case TypeTcpClient, TypeTcpServer:
-		if a.netConn != nil {
-			_, err = a.netConn.Write(payload)
-		} else if a.connType == TypeTcpServer {
-			return "Error: No client connected"
-		}
-	case TypeUdp:
-		if a.udpConn != nil && a.udpRemote != nil {
-			_, err = a.udpConn.WriteTo(payload, a.udpRemote)
-		} else {
-			return "Error: No remote address set"
 		}
 	}
 

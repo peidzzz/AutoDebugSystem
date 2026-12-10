@@ -28,7 +28,7 @@ use([
 provide(THEME_KEY, 'dark'); // Or dynamics based on app theme
 
 // 引入后端方法 (GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp)
-import { GetSerialPorts, OpenSerial, OpenTcpClient, OpenTcpServer, OpenUdp, Close as CloseConnection, SendData, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, ExportAutoCmds, ListAutoCmdSets, SwitchAutoCmdSet, CreateAutoCmdSet, DeleteAutoCmdSet, SaveUIBackground, GetDevices, GetDeviceConfigs, SaveDevices, GetDevicesPath, DeviceConnect, DeviceDisconnect, DeviceSelect, GetSelectedDevice, GetDeviceBuffer, ClearDeviceBuffer, DeviceSend } from '../wailsjs/go/main/App';
+import { GetSerialPorts, OpenSerial, GetVersion, CheckForUpdates, DownloadAndInstallUpdate, QuitApp, GetPwrDevices, GetPwrDevPath, SavePwrDevices, GetTaskConfig, SaveTaskConfig, GetTaskCfgPath, GetAutoCmds, SaveAutoCmds, GetAutoCmdPath, StartTask, StopTask, EndTask, SkipRound, GetTaskRuntime, ImportAutoCmds, ExportAutoCmds, ListAutoCmdSets, SwitchAutoCmdSet, CreateAutoCmdSet, DeleteAutoCmdSet, SaveUIBackground, GetDevices, GetDeviceConfigs, SaveDevices, GetDevicesPath, DeviceConnect, DeviceDisconnect, DeviceSelect, GetSelectedDevice, GetDeviceBuffer, ClearDeviceBuffer, DeviceSend } from '../wailsjs/go/main/App';
 import type { main } from '../wailsjs/go/models';
 import { EventsOn } from '../wailsjs/runtime/runtime';
 import { shallowRef } from 'vue';
@@ -52,23 +52,9 @@ const appendBytes = (target: number[], bytes: number[]) => {
 // --- 1. 核心状态 ---
 const portList = ref<string[]>([]);
 const selectedPort = ref('');
-const isConnected = ref(false);
 
 // 左栏固定为三块：TASK SETTINGS / DEVICE SETTINGS / TASK STATUS。
-// 原来的 DEVICE、TASK、NETWORK 标签页已移除；NETWORK（TCP 客户端、TCP 服务端、UDP）
-// 收进顶栏“网络”按钮的弹层，弹层打开时发送路由才切到网络通道。
-type ConnectionMode = 'DEVICE' | 'NETWORK' | 'TASK';
-type NetworkMode = 'TCP_CLIENT' | 'TCP_SERVER' | 'UDP';
-const mode = ref<ConnectionMode>('DEVICE');
-const netMode = ref<NetworkMode>('TCP_CLIENT');
-const showNetPanel = ref(false);
-
-const toggleNetPanel = () => {
-  showNetPanel.value = !showNetPanel.value;
-  // 网络连接还活着时保持 NETWORK 路由，关掉弹层也不会把发送切回设备通道
-  if (showNetPanel.value) mode.value = 'NETWORK';
-  else if (!isConnected.value) mode.value = 'DEVICE';
-};
+// 旧的 DEVICE / TASK / NETWORK 标签页与网络连接（TCP / UDP）都已移除：收发只走设备会话。
 
 // TASK SETTINGS：非编辑态只显示摘要，双击进入编辑（与设备卡片双击编辑同一交互）
 const taskSettingsEditing = ref(false);
@@ -76,26 +62,6 @@ const beginTaskSettingsEdit = () => {
   if (taskLocked.value) return;
   taskSettingsEditing.value = true;
 };
-
-// NETWORK 标签页下的三个子模式
-const netModeTabs: { key: NetworkMode; label: string }[] = [
-  { key: 'TCP_CLIENT', label: 'TCP CLIENT' },
-  { key: 'TCP_SERVER', label: 'TCP SERVER' },
-  { key: 'UDP', label: 'UDP' }
-];
-
-// 切换 NETWORK 标签页下的子模式
-const switchNetMode = (m: NetworkMode) => {
-  if (isConnected.value) {
-    isShaking.value = true;
-    setTimeout(() => { isShaking.value = false; }, 500);
-    return;
-  }
-  netMode.value = m;
-};
-
-// 震动动画状态
-const isShaking = ref(false);
 
 // Serial 参数
 const baudRate = ref(115200);
@@ -126,11 +92,6 @@ const nextDevId = (list: main.DeviceConfig[]): string => {
   }
   return 'dev-' + (max + 1);
 };
-
-// Network 参数
-const netIp = ref('127.0.0.1');
-const netPort = ref('43211');
-const udpLocalPort = ref('8081');
 
 // --- TASK：供电设备（数据来自 exe\config 目录的 pwr_dev.ini）---
 interface PwrDevice {
@@ -1047,8 +1008,6 @@ const skipRound = async () => {
   }
 };
 
-// 网络参数
-
 // --- 2. 数据处理 ---
 const receivedData = ref<string>('');
 // 使用 shallowRef，这样 Vue 不会深度监听数组内部的每一个数字
@@ -1577,7 +1536,7 @@ type ThemeType = {
   error: string;
 };
 
-type SkinId = 'spatial' | 'aurora' | 'cyberpunk' | 'ai-native' | 'bento' | 'soft' | 'fluent' | 'apple';
+type SkinId = 'spatial' | 'aurora' | 'cyberpunk' | 'soft' | 'pink' | 'mono';
 
 interface SkinDef {
   id: SkinId;
@@ -1659,52 +1618,6 @@ const SKINS: SkinDef[] = [
     }
   },
   {
-    id: 'ai-native',
-    name: 'AI-Native',
-    desc: 'AI 原生 · 石墨底 + 紫色智能光',
-    swatch: ['#0E1116', '#A78BFA', '#34D399'],
-    theme: { bgMain: '#0E1116', bgSide: '#121722', primary: '#A78BFA', textMain: '#E8ECF4', textSub: '#8A94A8', error: '#FB7185' },
-    vars: {
-      '--card': 'rgba(22,28,38,0.94)',
-      '--field': 'rgba(255,255,255,0.045)',
-      '--hover': 'rgba(167,139,250,0.08)',
-      '--line': 'rgba(255,255,255,0.09)',
-      '--line-2': 'rgba(167,139,250,0.32)',
-      '--accent-soft': 'rgba(167,139,250,0.12)',
-      '--accent-ring': 'rgba(167,139,250,0.28)',
-      '--shadow-xs': '0 2px 10px rgba(0,0,0,0.30)',
-      '--shadow-md': '0 16px 40px rgba(0,0,0,0.45)',
-      '--shadow-lg': '0 30px 80px rgba(0,0,0,0.55)',
-      '--radius': '12px',
-      '--blur': '18px',
-      '--accent': '#34D399',
-      '--glow': 'rgba(167,139,250,0.35)'
-    }
-  },
-  {
-    id: 'bento',
-    name: 'Bento Grids',
-    desc: '便当盒 · 白底大圆角硬边框',
-    swatch: ['#FAFAF7', '#2F6F5E', '#E4A11B'],
-    theme: { bgMain: '#FAFAF7', bgSide: '#F2F2EC', primary: '#2F6F5E', textMain: '#23262B', textSub: '#6B7078', error: '#D9534F' },
-    vars: {
-      '--card': '#FFFFFF',
-      '--field': '#F7F7F2',
-      '--hover': '#F1F1E9',
-      '--line': 'rgba(20,24,28,0.12)',
-      '--line-2': 'rgba(20,24,28,0.24)',
-      '--accent-soft': 'rgba(47,111,94,0.10)',
-      '--accent-ring': 'rgba(47,111,94,0.22)',
-      '--shadow-xs': '0 1px 0 rgba(20,24,28,0.06)',
-      '--shadow-md': '0 12px 30px rgba(20,24,28,0.12)',
-      '--shadow-lg': '0 26px 60px rgba(20,24,28,0.16)',
-      '--radius': '12px',
-      '--blur': '8px',
-      '--accent': '#E4A11B',
-      '--glow': 'rgba(47,111,94,0.28)'
-    }
-  },
-  {
     id: 'soft',
     name: 'Soft UI Evolution',
     desc: '新拟物 · 双层柔影浮起',
@@ -1728,49 +1641,49 @@ const SKINS: SkinDef[] = [
     }
   },
   {
-    id: 'fluent',
-    name: 'Fluent',
-    desc: '亚克力 · 蓝色强调（微软 Fluent）',
-    swatch: ['#F3F3F3', '#0067C0', '#FFFFFF'],
-    theme: { bgMain: '#F3F3F3', bgSide: '#EBEBEB', primary: '#0067C0', textMain: '#1B1B1B', textSub: '#5D5D5D', error: '#C42B1C' },
+    id: 'pink',
+    name: 'Pink',
+    desc: '粉樱 · 玫红强调',
+    swatch: ['#FFF5F8', '#D94A7D', '#F48FB1'],
+    theme: { bgMain: '#FFF5F8', bgSide: '#FFE9F0', primary: '#D94A7D', textMain: '#3B2A31', textSub: '#8C6B77', error: '#C62828' },
     vars: {
-      '--card': 'rgba(255,255,255,0.86)',
-      '--field': 'rgba(255,255,255,0.70)',
-      '--hover': 'rgba(0,0,0,0.045)',
-      '--line': 'rgba(0,0,0,0.09)',
-      '--line-2': 'rgba(0,0,0,0.18)',
-      '--accent-soft': 'rgba(0,103,192,0.10)',
-      '--accent-ring': 'rgba(0,103,192,0.26)',
-      '--shadow-xs': '0 1px 2px rgba(0,0,0,0.08)',
-      '--shadow-md': '0 8px 16px rgba(0,0,0,0.12)',
-      '--shadow-lg': '0 16px 28px rgba(0,0,0,0.16)',
-      '--radius': '6px',
-      '--blur': '20px',
-      '--accent': '#4CC2FF',
-      '--glow': 'rgba(0,103,192,0.30)'
+      '--card': '#FFFFFF',
+      '--field': '#FFF1F6',
+      '--hover': '#FFE4EE',
+      '--line': 'rgba(217,74,125,0.16)',
+      '--line-2': 'rgba(217,74,125,0.30)',
+      '--accent-soft': 'rgba(217,74,125,0.10)',
+      '--accent-ring': 'rgba(217,74,125,0.26)',
+      '--shadow-xs': '0 1px 2px rgba(160,50,95,0.08)',
+      '--shadow-md': '0 12px 30px rgba(160,50,95,0.14)',
+      '--shadow-lg': '0 26px 64px rgba(160,50,95,0.20)',
+      '--radius': '12px',
+      '--blur': '14px',
+      '--accent': '#F48FB1',
+      '--glow': 'rgba(217,74,125,0.30)'
     }
   },
   {
-    id: 'apple',
-    name: 'Apple',
-    desc: '留白 · 果冻圆角（Apple 人机界面）',
-    swatch: ['#F5F5F7', '#0071E3', '#FFFFFF'],
-    theme: { bgMain: '#F5F5F7', bgSide: '#EDEDF0', primary: '#0071E3', textMain: '#1D1D1F', textSub: '#6E6E73', error: '#FF3B30' },
+    id: 'mono',
+    name: 'Mono',
+    desc: '黑白 · 单色仪器感',
+    swatch: ['#F7F7F7', '#1F1F1F', '#FFFFFF'],
+    theme: { bgMain: '#F7F7F7', bgSide: '#EFEFEF', primary: '#1F1F1F', textMain: '#141414', textSub: '#6B6B6B', error: '#C62828' },
     vars: {
       '--card': '#FFFFFF',
-      '--field': '#F2F2F7',
-      '--hover': '#F0F0F4',
-      '--line': 'rgba(0,0,0,0.10)',
-      '--line-2': 'rgba(0,0,0,0.20)',
-      '--accent-soft': 'rgba(0,113,227,0.10)',
-      '--accent-ring': 'rgba(0,113,227,0.22)',
-      '--shadow-xs': '0 1px 2px rgba(0,0,0,0.05)',
-      '--shadow-md': '0 8px 24px rgba(0,0,0,0.09)',
-      '--shadow-lg': '0 22px 48px rgba(0,0,0,0.14)',
-      '--radius': '14px',
-      '--blur': '18px',
-      '--accent': '#5AC8FA',
-      '--glow': 'rgba(0,113,227,0.26)'
+      '--field': '#F2F2F2',
+      '--hover': '#EAEAEA',
+      '--line': 'rgba(0,0,0,0.12)',
+      '--line-2': 'rgba(0,0,0,0.26)',
+      '--accent-soft': 'rgba(0,0,0,0.06)',
+      '--accent-ring': 'rgba(0,0,0,0.18)',
+      '--shadow-xs': '0 1px 2px rgba(0,0,0,0.06)',
+      '--shadow-md': '0 12px 30px rgba(0,0,0,0.10)',
+      '--shadow-lg': '0 26px 64px rgba(0,0,0,0.16)',
+      '--radius': '8px',
+      '--blur': '0px',
+      '--accent': '#9E9E9E',
+      '--glow': 'rgba(0,0,0,0.18)'
     }
   }
 ];
@@ -2008,10 +1921,10 @@ onMounted(async () => {
   await loadTaskConfig();
   // 右侧栏 AUTO CMD：读取 auto_cmd.txt（不存在时自动创建）
   await loadAutoCmds();
-  // DEVICE 页：读取 devices.ini 里的设备列表与连接状态
+  // DEVICE SETTINGS：读取 devices.ini 里的设备列表与连接状态
   await loadDevList();
   devicePollTimer = window.setInterval(() => {
-    if (mode.value === 'DEVICE') void loadDevList();
+    void loadDevList();
   }, 1500);
   // 当前选中设备的历史输出先回放一遍（之后切设备由 selectDev 再回放）
   await replayDevBuffer();
@@ -2080,7 +1993,6 @@ onMounted(async () => {
 
   EventsOn("serial-error", (err) => {
     console.error("Connection error:", err);
-    isConnected.value = false;
     showModal("连接断开", String(err), 'error');
   });
 
@@ -2280,38 +2192,6 @@ const refreshPorts = async () => {
   } catch (e) { console.error(e); }
 };
 
-const toggleConnection = async () => {
-  if (isConnected.value) {
-    await CloseConnection();
-    isConnected.value = false;
-    return;
-  }
-
-  // TASK 页只做任务配置，不建立连接
-  if (mode.value === 'TASK') return;
-
-  let res = "";
-
-  if (mode.value === 'NETWORK') {
-    if (netMode.value === 'TCP_CLIENT') {
-      if (!netIp.value || !netPort.value) return;
-      res = await OpenTcpClient(netIp.value, netPort.value);
-    } else if (netMode.value === 'TCP_SERVER') {
-      if (!netPort.value) return;
-      res = await OpenTcpServer(netPort.value);
-    } else {
-      if (!udpLocalPort.value) return;
-      res = await OpenUdp(udpLocalPort.value, netIp.value, netPort.value);
-    }
-  }
-
-  if (res === "Success") {
-    isConnected.value = true;
-  } else {
-    showModal("连接失败", res, 'error');
-  }
-};
-
 // 把输入框里的文本按当前 Hex / 行尾设置转换成真正要发送的字节串
 // 返回 null 表示校验没通过（已经弹过提示）
 const buildPayload = (text: string): string | null => {
@@ -2343,25 +2223,11 @@ const buildPayload = (text: string): string | null => {
   return payload;
 };
 
-// 当前能收命令的设备会话：DEVICE 页选中的那台、或 TASK 页正连着的设备都算。
-// 任务本身就跑在设备会话上，所以 TASK 页里往 RX MONITOR 里敲命令也要落到同一路串口，
-// 不能因为「当前不在 DEVICE 页」就退回到没连上的老 SERIAL/NETWORK 通道。
-const activeDeviceSendId = (): string => {
-  if (!devSelectedId.value || !devSelected.value?.connected) return '';
-  return devSelectedId.value;
-};
-
-// 发送路由：DEVICE 页 → 选中设备；有老串口/网络连接 → 原通道；否则有设备连着就发给设备
+// 发送路由：只走选中的设备会话（网络通道已移除）
 const sendViaActive = async (payload: string): Promise<string> => {
-  if (mode.value === 'DEVICE') {
-    if (!devSelectedId.value) return '没有选中的设备';
-    if (!devSelected.value?.connected) return '选中的设备未连接';
-    return await DeviceSend(devSelectedId.value, payload);
-  }
-  if (isConnected.value) return await SendData(payload);
-  const devId = activeDeviceSendId();
-  if (devId) return await DeviceSend(devId, payload);
-  return '未连接';
+  if (!devSelectedId.value) return '没有选中的设备';
+  if (!devSelected.value?.connected) return '选中的设备未连接';
+  return await DeviceSend(devSelectedId.value, payload);
 };
 
 // 统一的发送入口：TX EDITOR 回车发送走这里（按 Hex / 行尾设置转换）
@@ -2382,13 +2248,8 @@ const sendPayload = async (text: string): Promise<boolean> => {
 // 终端式直接发送：不经 Hex / 行尾转换，按原样发出（RX MONITOR 里键入即用）
 const sendRaw = async (text: string): Promise<boolean> => {
   if (!text) return false;
-  if (mode.value === 'DEVICE') {
-    if (!devSelected.value?.connected) {
-      showModal("未连接", "请先连接选中的设备，再发送数据", 'error');
-      return false;
-    }
-  } else if (!isConnected.value && !activeDeviceSendId()) {
-    showModal("未连接", "请先连接串口、网络或设备，再发送数据", 'error');
+  if (!devSelectedId.value || !devSelected.value?.connected) {
+    showModal("未连接", "请先连接选中的设备，再发送数据", 'error');
     return false;
   }
 
@@ -2693,7 +2554,6 @@ const fitTerminalSoon = () => {
 };
 
 watch(showTxEditor, () => nextTick(() => fitTerminalSoon()));
-watch(mode, () => nextTick(() => fitTerminalSoon()));
 
 // --- 接收日志搜索 ---
 // 位置在「N Bytes」右边：点放大镜展开输入框，输入即跳到第一处命中，
@@ -2877,9 +2737,6 @@ const writeNote = (text: string, color = 32) => {
           <span class="brand-name">SerialMateX</span>
         </div>
         <div class="rail-actions">
-          <button @click="toggleNetPanel" class="icon-btn" :class="{ 'is-on': showNetPanel }" title="网络连接（TCP / UDP）">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-          </button>
           <button @click="showAboutPanel = !showAboutPanel" class="icon-btn" :class="{ 'is-on': showAboutPanel }" title="关于与更新">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
           </button>
@@ -2983,54 +2840,6 @@ const writeNote = (text: string, color = 32) => {
         </div>
       </Transition>
 
-      <!-- 网络连接弹层：TCP CLIENT / TCP SERVER / UDP（原 NETWORK 标签页） -->
-      <Transition name="backdrop-fade">
-        <div v-if="showNetPanel" @click="toggleNetPanel" class="backdrop"></div>
-      </Transition>
-
-      <Transition name="slide-down">
-        <div v-if="showNetPanel" @click.stop class="popover popover--net">
-          <div class="pop-head">
-            <div class="pop-mark">
-              <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-            </div>
-            <div class="min-w-0">
-              <div class="pop-title">网络连接</div>
-              <div class="pop-sub">{{ isConnected ? '已连接，下方可断开' : 'TCP 客户端 / TCP 服务端 / UDP' }}</div>
-            </div>
-          </div>
-
-          <div class="seg seg--sub">
-            <button v-for="opt in netModeTabs" :key="opt.key" @click="switchNetMode(opt.key)" :class="{ 'is-on': netMode === opt.key }">
-              {{ opt.label }}
-            </button>
-          </div>
-
-          <div class="field-stack">
-            <template v-if="netMode === 'TCP_CLIENT'">
-              <div class="field-row"><label class="field-label">IP</label><div class="field-wrap"><input type="text" v-model="netIp" class="field mono" placeholder="127.0.0.1" :disabled="isConnected"></div></div>
-              <div class="field-row"><label class="field-label">Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="43211" :disabled="isConnected"></div></div>
-            </template>
-
-            <template v-else-if="netMode === 'TCP_SERVER'">
-              <div class="field-row"><label class="field-label">Local Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="8080" :disabled="isConnected"></div></div>
-            </template>
-
-            <template v-else>
-              <div class="field-row"><label class="field-label">Local Port</label><div class="field-wrap"><input type="text" v-model="udpLocalPort" class="field mono" placeholder="8081" :disabled="isConnected"></div></div>
-              <div class="panel-sep"></div>
-              <div class="field-row"><label class="field-label">Target IP</label><div class="field-wrap"><input type="text" v-model="netIp" class="field mono" placeholder="127.0.0.1" :disabled="isConnected"></div></div>
-              <div class="field-row"><label class="field-label">Target Port</label><div class="field-wrap"><input type="text" v-model="netPort" class="field mono" placeholder="8080" :disabled="isConnected"></div></div>
-            </template>
-          </div>
-
-          <button @click="toggleConnection" :disabled="taskLocked" class="btn btn-primary btn-block" :class="{ 'is-connected': isConnected }">
-            <span v-if="!isConnected" class="dot dot--pulse"></span>
-            <span>{{ isConnected ? '断开' : '连接' }}</span>
-          </button>
-        </div>
-      </Transition>
-
       <div class="rail-body custom-scrollbar">
         <!-- TASK SETTINGS：非编辑态只读，双击进入编辑（控件与旧版参数/逻辑一致） -->
         <section class="panel" :class="{ 'is-locked': taskLocked }" @dblclick="beginTaskSettingsEdit" :title="taskSettingsEditing ? '' : '双击进入编辑'">
@@ -3091,13 +2900,13 @@ const writeNote = (text: string, color = 32) => {
               <div class="field-row">
                 <label class="field-label">供电设备</label>
                 <div class="field-wrap">
-                  <button @click="!isConnected && (showDeviceDropdown = !showDeviceDropdown)" class="field field--btn" :class="{ 'is-disabled': isConnected }">
+                  <button @click="showDeviceDropdown = !showDeviceDropdown" class="field field--btn">
                     <span class="truncate">{{ selectedDeviceName || '未找到设备' }}</span>
                     <svg class="chev" :class="{ 'is-open': showDeviceDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
                   </button>
-                  <div v-if="showDeviceDropdown && !isConnected" @click="showDeviceDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
+                  <div v-if="showDeviceDropdown" @click="showDeviceDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
                   <Transition name="slide-fade">
-                    <div v-if="showDeviceDropdown && !isConnected" class="menu">
+                    <div v-if="showDeviceDropdown" class="menu">
                       <button v-for="dev in pwrDevices" :key="dev.name" @click="selectedDeviceName = dev.name; showDeviceDropdown = false" class="menu-item" :class="{ 'is-on': selectedDeviceName === dev.name }">
                         <span class="truncate">{{ dev.name }}</span>
                         <span v-if="selectedDeviceName === dev.name" class="menu-tick">✓</span>
@@ -3191,7 +3000,6 @@ const writeNote = (text: string, color = 32) => {
             <!-- 显示选项：Hex 显示 / 自动滚屏（横向排列，节省竖向空间） -->
             <div class="panel-sep">
               <div class="display-row">
-                <span class="micro">Display</span>
                 <label class="check-row">
                   <input type="checkbox" v-model="showHex" class="check">
                   <span>Hex 显示</span>
@@ -3285,7 +3093,7 @@ const writeNote = (text: string, color = 32) => {
           <button class="rx-search-step" title="下一个（Enter）" @click="rxSearchStep(true)">↓</button>
         </template>
       </div>
-      <span v-if="isConnected && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
+      <span v-if="devConnectedCount > 0 && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
           </div>
           <div class="bar-group bar-group--end">
       <div class="seg seg--xs">
@@ -4239,7 +4047,6 @@ const writeNote = (text: string, color = 32) => {
   flex-direction: column;
   gap: 10px;
 }
-.mode-row { display: flex; align-items: stretch; gap: 8px; }
 .seg {
   flex: 1;
   display: flex;
@@ -4270,8 +4077,6 @@ const writeNote = (text: string, color = 32) => {
 /* 未开放的页签（Plot）置灰但保留位置，避免选项突然消失让人以为界面坏了 */
 .seg > button:disabled { opacity: 0.45; cursor: not-allowed; }
 .seg > button:disabled:hover { color: var(--text-sub); }
-.seg--sub { margin-bottom: 2px; }
-.seg--sub > button { letter-spacing: 0.06em; }
 .seg--xs { flex: none; height: 24px; padding: 2px; gap: 1px; border-radius: 6px; }
 .seg--xs > button { height: 18px; padding: 0 8px; font-size: 9.5px; letter-spacing: 0.08em; }
 .seg--fill { flex: 1 1 auto; }
@@ -4279,8 +4084,7 @@ const writeNote = (text: string, color = 32) => {
 
 /* DEVICE 页：设备卡片列表 */
 .dev-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-/* 设备少时也保留 4 台的高度（4×46 + 3×6 ≈ 200），
-   DISPLAY 固定在这一段下面；设备多出来的部分继续往下排，界面拉高才看得到第 5 台起。 */
+/* 设备少时也保留 4 台的高度（4×46 + 3×6 ≈ 200），第 5 台起在框内滚动 */
 .dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 252px; }
 /* DEVICE SETTINGS：只保留 4 台设备的高度，第 5 台起在框内上下滚动 */
 .dev-list--limit {
@@ -4291,17 +4095,12 @@ const writeNote = (text: string, color = 32) => {
 }
 .head-tools { display: flex; align-items: center; gap: 8px; }
 /* TASK SETTINGS 只读摘要：两列小卡片，比单行 8 行更省高度 */
-.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; }
-.meta-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 4px 7px; border-radius: 6px; background: rgba(127, 127, 127, 0.06); }
-.meta-label { font-size: 9.5px; letter-spacing: .05em; color: var(--text-sub); }
-.meta-value { font-size: 11.5px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; }
+.meta-cell { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; padding: 0; border-radius: 0; background: none; }
+.meta-label { flex: none; font-size: 10px; letter-spacing: .03em; color: var(--text-sub); white-space: nowrap; }
+.meta-value { min-width: 0; font-size: 11.5px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* DISPLAY：Hex 显示 / 自动滚屏 与标题同一行 */
-.display-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.display-row .micro { margin: 0; margin-right: 2px; }
-.popover--net { padding: 0 12px 12px; }
-.popover--net .seg { margin-top: 10px; }
-.popover--net .field-stack { margin-top: 10px; }
-.popover--net .btn-block { margin-top: 12px; }
+.display-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .dev-card {
   display: flex; align-items: center; gap: 7px;
   padding: 6px 8px; border-radius: 7px;
@@ -4605,7 +4404,7 @@ const writeNote = (text: string, color = 32) => {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  height: 27px;
+  height: 25px;
 }
 .stat-value {
   min-width: 0;
@@ -4795,29 +4594,6 @@ const writeNote = (text: string, color = 32) => {
 .switch-text { font-size: 10.5px; font-weight: 600; color: var(--text-sub); }
 .switch.is-on .switch-text { color: var(--col-primary); }
 .switch:disabled { cursor: not-allowed; opacity: 0.5; }
-.btn-connect {
-  width: 100%;
-  height: 38px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.24em;
-  text-indent: 0.24em;
-}
-.btn-connect.is-connected {
-  color: var(--text-main);
-  background: var(--card);
-  border-color: var(--line-2);
-  box-shadow: none;
-}
-.btn-connect.is-connected:hover:not(:disabled) { background: var(--hover); }
-.btn-connect.is-disabled { opacity: 0.45; }
-.dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.dot--pulse { animation: dot-pulse 1.8s ease-in-out infinite; }
-@keyframes dot-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1); }
-}
 .rail-foot {
   flex: none;
   padding: 10px 12px 12px;
@@ -5570,18 +5346,6 @@ const writeNote = (text: string, color = 32) => {
 .modal-fade-leave-to .modal { transform: scale(0.97); }
 .modal { transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1); }
 
-/* 连接失败时的左右震动：让设置面板描边转红，明确指出问题在哪 */
-@keyframes shake-x {
-  0%, 100% { transform: translateX(0); }
-  10%, 30%, 50%, 70%, 90% { transform: translateX(-3px); }
-  20%, 40%, 60%, 80% { transform: translateX(3px); }
-}
-.shake-anim { animation: shake-x 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
-.shake-anim .panel {
-  border-color: var(--col-error);
-  box-shadow: 0 0 0 1px var(--col-error);
-}
-
 .broom-icon { transition: transform 0.18s ease; }
 .clear-btn:hover .broom-icon { animation: broom-sweep 0.6s ease-in-out; }
 .broom-icon.broom-clicked { animation: broom-sweep 0.6s ease-in-out; }
@@ -5623,15 +5387,17 @@ const writeNote = (text: string, color = 32) => {
     radial-gradient(700px 460px at 84% -6%, rgba(255, 46, 136, 0.22), transparent 62%),
     radial-gradient(680px 420px at 6% 104%, rgba(0, 229, 255, 0.20), transparent 64%);
 }
-[data-skin="ai-native"].app-root {
+[data-skin="pink"].app-root {
   background-image:
-    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.055) 1px, transparent 0),
-    radial-gradient(720px 480px at 88% -10%, rgba(167, 139, 250, 0.24), transparent 62%),
-    radial-gradient(640px 420px at 4% 100%, rgba(52, 211, 153, 0.16), transparent 64%);
-  background-size: 22px 22px, cover, cover;
+    radial-gradient(760px 520px at 8% -10%, rgba(244, 143, 177, 0.30), transparent 62%),
+    radial-gradient(640px 460px at 96% 6%, rgba(217, 74, 125, 0.16), transparent 64%),
+    radial-gradient(720px 520px at 50% 112%, rgba(255, 214, 228, 0.55), transparent 66%);
 }
-[data-skin="bento"].app-root {
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.85), rgba(245, 245, 240, 0.55));
+[data-skin="mono"].app-root {
+  background-image:
+    radial-gradient(circle at 1px 1px, rgba(0, 0, 0, 0.05) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(240, 240, 240, 0.60));
+  background-size: 22px 22px, cover;
 }
 [data-skin="soft"].app-root {
   background-image:
