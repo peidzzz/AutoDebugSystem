@@ -90,7 +90,7 @@ func TestRunCommandsEverywhereReportsDeviceName(t *testing.T) {
 
 	cmds := []AutoCmd{{Type: "RX", Text: "READY"}}
 	complete, reason, failedID := app.runCommandsEverywhere(
-		[]*deviceSession{s1, s2}, cmds, time.Now().Add(400*time.Millisecond))
+		[]*deviceSession{s1, s2}, map[string][]AutoCmd{"dev-1": cmds, "dev-2": cmds}, time.Now().Add(400*time.Millisecond))
 	if complete {
 		t.Fatal("板卡B 没收到数据，整体不应通过")
 	}
@@ -118,7 +118,7 @@ func TestRunCommandsEverywhereCancelsOtherDevices(t *testing.T) {
 	}
 	start := time.Now()
 	complete, reason, failedID := app.runCommandsEverywhere(
-		[]*deviceSession{s1, s2}, cmds, time.Now().Add(400*time.Millisecond))
+		[]*deviceSession{s1, s2}, map[string][]AutoCmd{"dev-1": cmds, "dev-2": cmds}, time.Now().Add(400*time.Millisecond))
 	elapsed := time.Since(start)
 
 	if complete {

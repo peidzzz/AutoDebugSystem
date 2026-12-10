@@ -50,6 +50,25 @@ func TestDevicesSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
+// 设备命令集字段要能落盘并读回；没配命令集的设备写回时不产生 CmdSet 行。
+func TestDevicesCmdSetRoundTrip(t *testing.T) {
+	dir := withDevicesDir(t)
+	in := []DeviceConfig{
+		{Name: "板卡A", Kind: DeviceSerial, Port: "COM5", CmdSet: "power"},
+		{Name: "板卡B", Kind: DeviceSerial, Port: "COM6"},
+	}
+	if err := SaveDevices(in); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	out, err := parseDevicesFile(filepath.Join(dir, devicesFileName))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(out) != 2 || out[0].CmdSet != "power" || out[1].CmdSet != "" {
+		t.Fatalf("CmdSet 往返不一致: %+v", out)
+	}
+}
+
 // 手写 ini 只写必要字段时，其余参数走缺省值；Kind 缺省是 serial。
 func TestDevicesParseDefaults(t *testing.T) {
 	dir := withDevicesDir(t)

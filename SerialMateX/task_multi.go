@@ -93,9 +93,10 @@ type deviceCmdResult struct {
 	reason   string
 }
 
-// runCommandsEverywhere 让所有设备并行执行同一份命令。
+// runCommandsEverywhere 让所有设备并行执行各自那份命令。
+// 每台设备的命令来自 cmdsByDevice（设备选了命令集就用那套，否则用当前集合），
 // 任何一台失败就取消其余设备（它们会尽快返回），只有第一台失败带原因。
-func (a *App) runCommandsEverywhere(sessions []*deviceSession, cmds []AutoCmd, deadline time.Time) (complete bool, failReason, failedID string) {
+func (a *App) runCommandsEverywhere(sessions []*deviceSession, cmdsByDevice map[string][]AutoCmd, deadline time.Time) (complete bool, failReason, failedID string) {
 	if len(sessions) == 0 {
 		return true, "", ""
 	}
@@ -109,7 +110,7 @@ func (a *App) runCommandsEverywhere(sessions []*deviceSession, cmds []AutoCmd, d
 		wg.Add(1)
 		go func(s *deviceSession) {
 			defer wg.Done()
-			ok, reason := a.runCommandsOn(s, cmds, deadline, ctx)
+			ok, reason := a.runCommandsOn(s, cmdsByDevice[s.id()], deadline, ctx)
 			results <- deviceCmdResult{id: s.id(), name: s.info().Name, complete: ok, reason: reason}
 		}(s)
 	}
@@ -326,9 +327,9 @@ func (t *taskEngine) waitForMatchAllCtx(rx *rxChan, parts []string, until time.T
 	}
 }
 
-// runTask 是任务主循环：所有已连接设备并行执行同一份命令，
+// runTask 是任务主循环：所有已连接设备并行执行各自那份命令，
 // 电源只有一块——上电 / 掉电各一次，任一台失败按「异常暂停」设置决定是否暂停。
-func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts TaskRunOptions) {
+func (a *App) runTask(cfg TaskConfig, cmdsByDevice map[string][]AutoCmd, device PwrDevice, opts TaskRunOptions) {
 	// 电源口在 StartTask 里打开，这里保证任务无论从哪条路径结束都会关闭它。
 	defer a.closePwrDevice()
 
@@ -449,7 +450,7 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 		// 命令测试关掉时本轮只有上下电：不发送、不等待 AUTO CMD，complete 恒为 true
 		complete, failReason := true, ""
 		if cfg.CmdTest {
-			complete, failReason, _ = a.runCommandsEverywhere(sessions, cmds, deadline)
+			complete, failReason, _ = a.runCommandsEverywhere(sessions, cmdsByDevice, deadline)
 		}
 		stopTick()
 
@@ -457,7 +458,7 @@ func (a *App) runTask(cfg TaskConfig, cmds []AutoCmd, device PwrDevice, opts Tas
 		if cfg.CmdTest && !complete {
 			logAll(cmdLogLine(time.Now().Format("15:04:05"), round, failReason))
 		}
-		if cfg.CmdTest && len(cmds) > 0 {
+		if cfg.CmdTest && hasDeviceCmds(cmdsByDevice) {
 			stats.cmdsTotal++
 			if complete {
 				stats.cmdsNormal++

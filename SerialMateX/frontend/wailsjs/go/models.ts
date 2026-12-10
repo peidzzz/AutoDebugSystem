@@ -13,6 +13,7 @@ export class DeviceConfig {
     sshPort: number;
     user: string;
     password: string;
+    cmdSet: string;
 
 	    static createFrom(source: any = {}) {
 	        return new DeviceConfig(source);
@@ -32,6 +33,7 @@ export class DeviceConfig {
         this.sshPort = source["sshPort"];
         this.user = source["user"];
         this.password = source["password"];
+        this.cmdSet = source["cmdSet"];
 	    }
 	}
 

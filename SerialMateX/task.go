@@ -56,8 +56,8 @@ type taskEngine struct {
 	logSealed bool       // 总结写完就封口，之后的 RX 尾巴不会再追加到总结后面（logMu 保护）
 	rt        TaskRuntime
 	stopCh    chan struct{}
-	decision  chan string     // 异常暂停时的决定："end" 结束任务 / "skip" 跳过本轮
-	rx        rxChan          // 默认接收上下文（单设备 / 旧路径与测试用）
+	decision  chan string // 异常暂停时的决定："end" 结束任务 / "skip" 跳过本轮
+	rx        rxChan      // 默认接收上下文（单设备 / 旧路径与测试用）
 	curVal    float64
 	hasCurr   bool
 	csvCnt    int
@@ -84,19 +84,17 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	}
 
 	cfg := a.GetTaskConfig()
-	cmds := a.GetAutoCmds()
-	// 丢掉空命令：否则会多发一个空回车，看起来像“多跑了一条命令”
-	filtered := make([]AutoCmd, 0, len(cmds))
-	for _, c := range cmds {
-		if strings.TrimSpace(c.Text) != "" {
-			filtered = append(filtered, c)
-		}
+	sessions := a.taskSessions()
+	// 每台设备可以各自选一套命令集合（devices.ini 的 CmdSet）；没选就跟随 AUTO CMD 当前集合。
+	cmdsByDevice, err := a.deviceTaskCmds(sessions, filterAutoCmds(a.GetAutoCmds()))
+	if err != nil {
+		return err.Error()
 	}
-	cmds = filtered
+	anyCmds := hasDeviceCmds(cmdsByDevice)
 	// PING 开启时允许空命令列表：那就是「只做连通性检查」的任务，
 	// 正常次数就等于 PING 通过的轮数。命令测试关闭时也需要命令走到这里，
 	// 因为「不测命令 + 不测 PING」的任务跑起来什么也做不了，应当直接拒绝。
-	if len(cmds) == 0 && !cfg.PingEnable {
+	if !anyCmds && !cfg.PingEnable {
 		return "AUTO CMD 里还没有命令"
 	}
 
@@ -145,9 +143,16 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 
 	// {AND} 只对接收判定有意义：TX 命令里出现多半是写错了位置，启动前就拦下来。
 	// 关闭命令测试时也拦：配置本身是错的，早点暴露比开跑后才发现好。
-	for i, cmd := range cmds {
-		if !strings.EqualFold(cmd.Type, "RX") && hasAndSeparator(cmd.Text) {
-			return fmt.Sprintf("命令 %d 里出现了 {AND}，它只能用在接收判定（RX）命令里", i+1)
+	// 多设备各用各的命令集，提示里带上设备名，免得不知道是哪一份配置错了。
+	for _, s := range sessions {
+		for i, cmd := range cmdsByDevice[s.id()] {
+			if !strings.EqualFold(cmd.Type, "RX") && hasAndSeparator(cmd.Text) {
+				where := ""
+				if len(sessions) > 1 {
+					where = "设备「" + s.info().Name + "」的"
+				}
+				return fmt.Sprintf("%s命令 %d 里出现了 {AND}，它只能用在接收判定（RX）命令里", where, i+1)
+			}
 		}
 	}
 
@@ -157,8 +162,49 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	}
 
 	t.reset(cfg)
-	go a.runTask(cfg, cmds, device, opts)
+	go a.runTask(cfg, cmdsByDevice, device, opts)
 	return ""
+}
+
+// hasDeviceCmds 判断至少有一台设备本轮有命令要跑（命令集可能只配了部分设备）。
+func hasDeviceCmds(cmdsByDevice map[string][]AutoCmd) bool {
+	for _, list := range cmdsByDevice {
+		if len(list) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// filterAutoCmds 丢掉空命令：否则会多发一个空回车，看起来像“多跑了一条命令”。
+func filterAutoCmds(cmds []AutoCmd) []AutoCmd {
+	filtered := make([]AutoCmd, 0, len(cmds))
+	for _, c := range cmds {
+		if strings.TrimSpace(c.Text) != "" {
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
+}
+
+// deviceTaskCmds 解析每台已连接设备本轮要执行的命令列表：
+// 设备配置了命令集（devices.ini 的 CmdSet）就读那套文件，没配置就跟随 AUTO CMD 当前集合。
+func (a *App) deviceTaskCmds(sessions []*deviceSession, active []AutoCmd) (map[string][]AutoCmd, error) {
+	root := autoCmdRoot()
+	out := make(map[string][]AutoCmd, len(sessions))
+	for _, s := range sessions {
+		set := strings.TrimSpace(s.cfg.CmdSet)
+		if set == "" {
+			out[s.id()] = active
+			continue
+		}
+		data, err := os.ReadFile(autoCmdSetPath(root, set))
+		if err != nil {
+			return nil, fmt.Errorf("设备「%s」的命令集「%s」读取失败：%v", s.info().Name, set, err)
+		}
+		out[s.id()] = filterAutoCmds(parseAutoCmdsText(string(data)))
+	}
+	return out, nil
 }
 
 // powerPortConflict 判断某个已连接设备是否占用了电源口。

@@ -56,11 +56,14 @@ const selectedPort = ref('');
 // 左栏固定为三块：TASK SETTINGS / DEVICE SETTINGS / TASK STATUS。
 // 旧的 DEVICE / TASK / NETWORK 标签页与网络连接（TCP / UDP）都已移除：收发只走设备会话。
 
-// TASK SETTINGS：非编辑态只显示摘要，双击进入编辑（与设备卡片双击编辑同一交互）
-const taskSettingsEditing = ref(false);
-const beginTaskSettingsEdit = () => {
-  if (taskLocked.value) return;
-  taskSettingsEditing.value = true;
+// TASK SETTINGS：左栏只显示摘要，双击打开独立窗口编辑（与设备参数编辑同一交互）
+const taskSettingsOpen = ref(false);
+const openTaskSettings = () => {
+  taskSettingsOpen.value = true;
+};
+const closeTaskSettings = () => {
+  taskSettingsOpen.value = false;
+  showDeviceDropdown.value = false;
 };
 
 // Serial 参数
@@ -81,7 +84,7 @@ const devErr = ref('');
 let devicePollTimer = 0;
 const emptyDevDraft = (): main.DeviceConfig => ({
   id: '', name: '', kind: 'serial', port: '', baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'None',
-  host: '', sshPort: 22, user: '', password: ''
+  host: '', sshPort: 22, user: '', password: '', cmdSet: ''
 } as main.DeviceConfig);
 // 下一台设备的稳定 ID：dev-1、dev-2 ……（删掉中间那台也不复用旧 ID）
 const nextDevId = (list: main.DeviceConfig[]): string => {
@@ -2124,6 +2127,8 @@ const toggleDevConnect = async (d: main.DeviceInfo) => {
 const openDevEditor = async (d?: main.DeviceInfo) => {
   try {
     await refreshPorts();
+    // 命令集下拉的选项来自 auto_cmds；读取失败不影响编辑其它参数。
+    await loadAutoCmdSets();
     const cfgs = await GetDeviceConfigs();
     if (d) {
       const found = cfgs.find(c => c.id === d.id);
@@ -2842,19 +2847,18 @@ const writeNote = (text: string, color = 32) => {
 
       <div class="rail-body custom-scrollbar">
         <!-- TASK SETTINGS：非编辑态只读，双击进入编辑（控件与旧版参数/逻辑一致） -->
-        <section class="panel" :class="{ 'is-locked': taskLocked }" @dblclick="beginTaskSettingsEdit" :title="taskSettingsEditing ? '' : '双击进入编辑'">
+        <section class="panel" :class="{ 'is-locked': taskLocked }" @dblclick="openTaskSettings" title="双击编辑任务设置">
           <div class="panel-head">
             <span class="eyebrow">Task settings</span>
             <div class="head-tools">
-              <span v-if="!taskSettingsEditing" class="micro">双击编辑</span>
+              <span class="micro">双击编辑</span>
               <span class="conn-dot" :class="{ 'is-on': devConnectedCount > 0 }" :title="devConnectedCount > 0 ? devConnectedCount + ' 台已连接' : '没有已连接的设备'"></span>
-              <button v-if="taskSettingsEditing" class="btn btn-xs" @click.stop="taskSettingsEditing = false">完成</button>
             </div>
           </div>
 
           <div class="panel-body">
             <!-- 只读摘要：供电设备 / 串口 / 日志 / 初始状态 / 异常暂停 / 时间与次数（两列，节省高度） -->
-            <div v-if="!taskSettingsEditing" class="meta-grid">
+            <div class="meta-grid">
               <div class="meta-cell">
                 <span class="meta-label">供电设备</span>
                 <span class="meta-value truncate" :title="selectedDeviceName || '未找到设备'">{{ selectedDeviceName || '未找到设备' }}</span>
@@ -2895,69 +2899,7 @@ const writeNote = (text: string, color = 32) => {
               </div>
             </div>
 
-            <!-- 编辑态：与旧版 TASK 面板一致（保存功耗已移除） -->
-            <div v-else class="field-stack">
-              <div class="field-row">
-                <label class="field-label">供电设备</label>
-                <div class="field-wrap">
-                  <button @click="showDeviceDropdown = !showDeviceDropdown" class="field field--btn">
-                    <span class="truncate">{{ selectedDeviceName || '未找到设备' }}</span>
-                    <svg class="chev" :class="{ 'is-open': showDeviceDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                  </button>
-                  <div v-if="showDeviceDropdown" @click="showDeviceDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
-                  <Transition name="slide-fade">
-                    <div v-if="showDeviceDropdown" class="menu">
-                      <button v-for="dev in pwrDevices" :key="dev.name" @click="selectedDeviceName = dev.name; showDeviceDropdown = false" class="menu-item" :class="{ 'is-on': selectedDeviceName === dev.name }">
-                        <span class="truncate">{{ dev.name }}</span>
-                        <span v-if="selectedDeviceName === dev.name" class="menu-tick">✓</span>
-                      </button>
-                      <div v-if="pwrDevices.length === 0" class="menu-empty">pwr_dev.ini 中没有设备</div>
-                    </div>
-                  </Transition>
-                </div>
-              </div>
 
-              <button @click="openDeviceEditor" class="btn btn-block btn-device">
-                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
-                编辑设备参数
-              </button>
-
-              <div class="panel-sep">
-                <div class="setting-row">
-                  <span class="setting-label">保存日志</span>
-                  <button @click="toggleTaskFlag('saveLog')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.saveLog }" :title="taskConfig.saveLog ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.saveLog ? '开' : '关' }}</span></button>
-                </div>
-                <div class="setting-row">
-                  <span class="setting-label">初始状态</span>
-                  <button @click="toggleTaskFlag('initialState')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.initialState }" :title="taskConfig.initialState ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.initialState ? '开' : '关' }}</span></button>
-                </div>
-                <div class="setting-row">
-                  <span class="setting-label">异常暂停</span>
-                  <button @click="toggleTaskFlag('abnormalPause')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.abnormalPause }" :title="taskConfig.abnormalPause ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.abnormalPause ? '开' : '关' }}</span></button>
-                </div>
-              </div>
-
-              <div class="panel-sep">
-                <div class="setting-row">
-                  <span class="setting-label">运行时间</span>
-                  <button @click="openNumberDialog('waitSeconds')" :disabled="taskLocked" class="chip chip--num" title="点击编辑运行时间">
-                    <span class="tabular-nums">{{ taskConfig.waitSeconds }}</span><span class="chip-unit">秒</span>
-                  </button>
-                </div>
-                <div class="setting-row">
-                  <span class="setting-label">间隔时间</span>
-                  <button @click="openNumberDialog('delaySeconds')" :disabled="taskLocked" class="chip chip--num" title="点击编辑间隔时间">
-                    <span class="tabular-nums">{{ taskConfig.delaySeconds }}</span><span class="chip-unit">秒</span>
-                  </button>
-                </div>
-                <div class="setting-row">
-                  <span class="setting-label">运行次数</span>
-                  <button @click="openNumberDialog('runCount')" :disabled="taskLocked" class="chip chip--num" title="点击编辑运行次数">
-                    <span class="tabular-nums">{{ taskConfig.runCount }}</span><span class="chip-unit">次</span>
-                  </button>
-                </div>
-              </div>
-            </div>
           </div>
         </section>
 
@@ -3756,8 +3698,18 @@ const writeNote = (text: string, color = 32) => {
               </div>
             </template>
 
+            <div class="field-row">
+              <label class="field-label">命令集</label>
+              <div class="field-wrap">
+                <select v-model="devDraft.cmdSet" class="field">
+                  <option value="">跟随 AUTO CMD 当前集合</option>
+                  <option v-for="s in autoCmdSets" :key="s.name" :value="s.name">{{ s.name }}</option>
+                </select>
+              </div>
+            </div>
+
             <p v-if="devErr" class="err-line">{{ devErr }}</p>
-            <p class="hint-line">保存后写进 config\devList.ini；改过连接参数需要重新连接才生效。</p>
+            <p class="hint-line">保存后写进 config\devList.ini；改过连接参数需要重新连接才生效；命令集只影响任务执行。</p>
           </div>
           <div class="modal-foot modal-foot--end">
             <button v-if="!devDraftIsNew" class="btn btn-danger btn-left" @click="deleteDevDraft">删除</button>
@@ -3788,6 +3740,85 @@ const writeNote = (text: string, color = 32) => {
     </Transition>
 
 
+
+    <Transition name="modal-fade">
+      <!-- TASK SETTINGS 编辑窗口：左栏只显示摘要，双击打开这里编辑（参数与旧面板一致） -->
+      <div v-if="taskSettingsOpen" class="modal-backdrop" @click.self="closeTaskSettings">
+        <div class="modal modal--task" @click.stop>
+          <div class="modal-head">
+            <div class="modal-title">任务设置</div>
+            <button @click="closeTaskSettings" class="modal-x" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+          </div>
+          <div class="modal-body">
+            <div class="field-stack">
+              <div class="field-row">
+                <label class="field-label">供电设备</label>
+                <div class="field-wrap">
+                  <button @click="showDeviceDropdown = !showDeviceDropdown" class="field field--btn">
+                    <span class="truncate">{{ selectedDeviceName || '未找到设备' }}</span>
+                    <svg class="chev" :class="{ 'is-open': showDeviceDropdown }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div v-if="showDeviceDropdown" @click="showDeviceDropdown = false" class="fixed inset-0 z-0 cursor-default"></div>
+                  <Transition name="slide-fade">
+                    <div v-if="showDeviceDropdown" class="menu">
+                      <button v-for="dev in pwrDevices" :key="dev.name" @click="selectedDeviceName = dev.name; showDeviceDropdown = false" class="menu-item" :class="{ 'is-on': selectedDeviceName === dev.name }">
+                        <span class="truncate">{{ dev.name }}</span>
+                        <span v-if="selectedDeviceName === dev.name" class="menu-tick">✓</span>
+                      </button>
+                      <div v-if="pwrDevices.length === 0" class="menu-empty">pwr_dev.ini 中没有设备</div>
+                    </div>
+                  </Transition>
+                </div>
+              </div>
+
+              <button @click="openDeviceEditor" class="btn btn-block btn-device">
+                <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+                编辑设备参数
+              </button>
+
+              <div class="panel-sep">
+                <div class="setting-row">
+                  <span class="setting-label">保存日志</span>
+                  <button @click="toggleTaskFlag('saveLog')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.saveLog }" :title="taskConfig.saveLog ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.saveLog ? '开' : '关' }}</span></button>
+                </div>
+                <div class="setting-row">
+                  <span class="setting-label">初始状态</span>
+                  <button @click="toggleTaskFlag('initialState')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.initialState }" :title="taskConfig.initialState ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.initialState ? '开' : '关' }}</span></button>
+                </div>
+                <div class="setting-row">
+                  <span class="setting-label">异常暂停</span>
+                  <button @click="toggleTaskFlag('abnormalPause')" :disabled="taskLocked" class="switch" :class="{ 'is-on': taskConfig.abnormalPause }" :title="taskConfig.abnormalPause ? '点击改为关' : '点击改为开'"><span class="switch-knob"></span><span class="switch-text">{{ taskConfig.abnormalPause ? '开' : '关' }}</span></button>
+                </div>
+              </div>
+
+              <div class="panel-sep">
+                <div class="setting-row">
+                  <span class="setting-label">运行时间</span>
+                  <button @click="openNumberDialog('waitSeconds')" :disabled="taskLocked" class="chip chip--num" title="点击编辑运行时间">
+                    <span class="tabular-nums">{{ taskConfig.waitSeconds }}</span><span class="chip-unit">秒</span>
+                  </button>
+                </div>
+                <div class="setting-row">
+                  <span class="setting-label">间隔时间</span>
+                  <button @click="openNumberDialog('delaySeconds')" :disabled="taskLocked" class="chip chip--num" title="点击编辑间隔时间">
+                    <span class="tabular-nums">{{ taskConfig.delaySeconds }}</span><span class="chip-unit">秒</span>
+                  </button>
+                </div>
+                <div class="setting-row">
+                  <span class="setting-label">运行次数</span>
+                  <button @click="openNumberDialog('runCount')" :disabled="taskLocked" class="chip chip--num" title="点击编辑运行次数">
+                    <span class="tabular-nums">{{ taskConfig.runCount }}</span><span class="chip-unit">次</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot modal-foot--end">
+            <button class="btn btn-primary" @click="closeTaskSettings">完成</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -4097,8 +4128,8 @@ const writeNote = (text: string, color = 32) => {
 /* TASK SETTINGS 只读摘要：两列小卡片，比单行 8 行更省高度 */
 .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; }
 .meta-cell { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; padding: 0; border-radius: 0; background: none; }
-.meta-label { flex: none; font-size: 10px; letter-spacing: .03em; color: var(--text-sub); white-space: nowrap; }
-.meta-value { min-width: 0; font-size: 11.5px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta-label { flex: none; font-size: 11px; letter-spacing: .03em; color: var(--text-sub); white-space: nowrap; }
+.meta-value { min-width: 0; font-size: 11px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* DISPLAY：Hex 显示 / 自动滚屏 与标题同一行 */
 .display-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .dev-card {
@@ -4120,6 +4151,7 @@ const writeNote = (text: string, color = 32) => {
 .conn-dot.is-connecting { background: var(--accent); animation: dev-blink 0.9s ease-in-out infinite; }
 @keyframes dev-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .modal--device { width: 380px; }
+.modal--task { width: 440px; }
 .btn-left { margin-right: auto; }
 
 .panel {
@@ -4348,6 +4380,8 @@ const writeNote = (text: string, color = 32) => {
   cursor: pointer;
 }
 .check-row--inline { height: auto; gap: 5px; font-size: 10.5px; color: var(--text-sub); }
+/* DEVICE SETTINGS 的「Hex 显示 / 自动滚屏」：比设备列表的正文略小一点 */
+.display-row .check-row { font-size: 10px; }
 
 .setting-row {
   display: flex;

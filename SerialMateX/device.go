@@ -45,6 +45,8 @@ type DeviceConfig struct {
 	SSHPort  int        `json:"sshPort"`
 	User     string     `json:"user"`
 	Password string     `json:"password"`
+	// CmdSet 是这台设备任务时使用的命令集合名；空字符串表示跟随 AUTO CMD 当前集合。
+	CmdSet string `json:"cmdSet"`
 }
 
 // devicesTemplate 是 devices.ini 不存在时自动生成的模板（全部注释掉，等用户在界面上添加）。
@@ -58,6 +60,7 @@ const devicesTemplate = `; SerialMateX 被测设备列表
 ;   SSHPORT  = SSH 端口，缺省 22
 ;   USER     = SSH 用户名
 ;   PASSWORD = SSH 密码（明文保存在本文件，仅限本机使用）
+;   CMDSET   = 这台设备任务时用哪套命令（auto_cmds 里的名字）；留空则跟随 AUTO CMD 当前集合
 ;
 ; 修改后重新打开软件即可生效；界面上「编辑设备」保存时也会写回本文件。
 
@@ -97,6 +100,7 @@ func (d DeviceConfig) withDefaults() DeviceConfig {
 	d.Port = strings.TrimSpace(d.Port)
 	d.Host = strings.TrimSpace(d.Host)
 	d.User = strings.TrimSpace(d.User)
+	d.CmdSet = strings.TrimSpace(d.CmdSet)
 	return d
 }
 
@@ -208,6 +212,8 @@ func parseDevicesFile(path string) ([]DeviceConfig, error) {
 			devices[pos].User = value
 		case "PASSWORD", "PASS", "密码":
 			devices[pos].Password = value
+		case "CMDSET", "CMDSETNAME", "COMMANDSET", "命令集", "命令集合":
+			devices[pos].CmdSet = value
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -273,6 +279,9 @@ func SaveDevices(devices []DeviceConfig) error {
 		fmt.Fprintf(&sb, "[%s]\n", d.ID)
 		fmt.Fprintf(&sb, "Name=%s\n", d.Name)
 		fmt.Fprintf(&sb, "Kind=%s\n", d.Kind)
+		if d.CmdSet != "" {
+			fmt.Fprintf(&sb, "CmdSet=%s\n", d.CmdSet)
+		}
 		if d.Kind == DeviceSSH {
 			fmt.Fprintf(&sb, "Host=%s\n", d.Host)
 			fmt.Fprintf(&sb, "SSHPORT=%d\n", d.SSHPort)
