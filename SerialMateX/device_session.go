@@ -29,7 +29,7 @@ type DeviceInfo struct {
 	Active      bool       `json:"active"` // 是否参与当前运行中的任务
 	Detail      string     `json:"detail"` // 卡片第三行：串口是 波特率/停止位/校验位，SSH 是登录密码
 	Error       string     `json:"error"`  // 最近一次连接失败的原因，连上后清空
-	CmdSet      string     `json:"cmdSet"` // 这台设备任务用的命令集（空 = 跟随当前集合）
+	CmdSet      string     `json:"cmdSet"` // 这台设备任务用的命令集（空 = 使用「默认」集合）
 }
 
 // openDeviceTransport 打开一台设备的字节流。串口直接返回 serial.Port；
@@ -115,8 +115,17 @@ func (s *deviceSession) info() DeviceInfo {
 		Active:      s.connected,
 		Detail:      deviceDetail(s.cfg),
 		Error:       s.lastErr,
-		CmdSet:      s.cfg.CmdSet,
+		CmdSet:      deviceCmdSetName(s.cfg),
 	}
+}
+
+// deviceCmdSetName 返回设备实际使用的命令集名：没配就用「默认」集合。
+// 这里刻意不跟随 AUTO CMD 当前集合——否则切到别的设备时，这台设备的命令会跟着变。
+func deviceCmdSetName(cfg DeviceConfig) string {
+	if set := strings.TrimSpace(cfg.CmdSet); set != "" {
+		return set
+	}
+	return autoCmdDefaultSetName
 }
 
 // deviceAddress 把连接参数写成一行地址，DEVICE 卡片上直接显示。

@@ -45,7 +45,7 @@ type DeviceConfig struct {
 	SSHPort  int        `json:"sshPort"`
 	User     string     `json:"user"`
 	Password string     `json:"password"`
-	// CmdSet 是这台设备任务时使用的命令集合名；空字符串表示跟随 AUTO CMD 当前集合。
+	// CmdSet 是这台设备任务时使用的命令集合名；空字符串表示使用「默认」集合。
 	CmdSet string `json:"cmdSet"`
 }
 
@@ -60,7 +60,7 @@ const devicesTemplate = `; SerialMateX 被测设备列表
 ;   SSHPORT  = SSH 端口，缺省 22
 ;   USER     = SSH 用户名
 ;   PASSWORD = SSH 密码（明文保存在本文件，仅限本机使用）
-;   CMDSET   = 这台设备任务时用哪套命令（auto_cmds 里的名字）；留空则跟随 AUTO CMD 当前集合
+;   CMDSET   = 这台设备任务时用哪套命令（auto_cmds 里的名字）；留空则使用「默认」集合
 ;
 ; 修改后重新打开软件即可生效；界面上「编辑设备」保存时也会写回本文件。
 

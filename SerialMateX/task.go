@@ -86,7 +86,7 @@ func (a *App) StartTask(opts TaskRunOptions) string {
 	cfg := a.GetTaskConfig()
 	sessions := a.taskSessions()
 	// 每台设备可以各自选一套命令集合（devices.ini 的 CmdSet）；没选就跟随 AUTO CMD 当前集合。
-	cmdsByDevice, err := a.deviceTaskCmds(sessions, filterAutoCmds(a.GetAutoCmds()))
+	cmdsByDevice, err := a.deviceTaskCmds(sessions)
 	if err != nil {
 		return err.Error()
 	}
@@ -188,15 +188,15 @@ func filterAutoCmds(cmds []AutoCmd) []AutoCmd {
 }
 
 // deviceTaskCmds 解析每台已连接设备本轮要执行的命令列表：
-// 设备配置了命令集（devices.ini 的 CmdSet）就读那套文件，没配置就跟随 AUTO CMD 当前集合。
-func (a *App) deviceTaskCmds(sessions []*deviceSession, active []AutoCmd) (map[string][]AutoCmd, error) {
+// 设备配了命令集（devices.ini 的 CmdSet）就读那套文件，没配就用「默认」集合。
+// 注意这里不能跟随 AUTO CMD 当前集合：否则把 A 设备切到 B 设备时，A 的命令会变成 B 的。
+func (a *App) deviceTaskCmds(sessions []*deviceSession) (map[string][]AutoCmd, error) {
 	root := autoCmdRoot()
 	out := make(map[string][]AutoCmd, len(sessions))
 	for _, s := range sessions {
 		set := strings.TrimSpace(s.cfg.CmdSet)
 		if set == "" {
-			out[s.id()] = active
-			continue
+			set = autoCmdDefaultSetName
 		}
 		data, err := os.ReadFile(autoCmdSetPath(root, set))
 		if err != nil {

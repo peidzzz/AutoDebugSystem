@@ -19,8 +19,9 @@ func writeCmdSet(t *testing.T, root, name, content string) {
 	}
 }
 
-// 设备没选命令集时跟随 AUTO CMD 当前集合（空行会被丢掉）。
-func TestDeviceTaskCmdsFollowsActiveSet(t *testing.T) {
+// 设备没选命令集时用「默认」集合，而不是 AUTO CMD 当前集合：
+// 否则把 A 设备切到 B 设备，A 的命令会悄悄变成 B 的。
+func TestDeviceTaskCmdsDefaultsToDefaultSet(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SERIALMATEX_AUTOCMD_DIR", root)
 
@@ -30,37 +31,43 @@ func TestDeviceTaskCmdsFollowsActiveSet(t *testing.T) {
 		{Type: "TX", Text: "   ", Enter: true},
 		{Type: "RX", Text: "READY", Number: 3},
 	}); err != nil {
-		t.Fatalf("save active: %v", err)
+		t.Fatalf("save default: %v", err)
+	}
+	writeCmdSet(t, root, "power", "TX pwr 0\nRX pwr-ok 2\n")
+	if err := app.SwitchAutoCmdSet("power"); err != nil {
+		t.Fatalf("switch active: %v", err)
 	}
 
 	s, _ := newPipeSession(t, 0, "dev-1", "板卡A")
-	got, err := app.deviceTaskCmds([]*deviceSession{s}, filterAutoCmds(app.GetAutoCmds()))
+	got, err := app.deviceTaskCmds([]*deviceSession{s})
 	if err != nil {
 		t.Fatalf("deviceTaskCmds: %v", err)
 	}
 	list := got["dev-1"]
 	if len(list) != 2 || list[0].Text != "AT+VER?" || list[1].Text != "READY" {
-		t.Fatalf("跟随当前集合出错: %#v", list)
+		t.Fatalf("没配命令集的设备应使用默认集合: %#v", list)
 	}
 }
 
-// 设备配了命令集就读那套文件：每台设备可以不一样。
+// 设备配了命令集就读那套文件：每台设备可以不一样，没配的那台固定用默认集合。
 func TestDeviceTaskCmdsUsesPerDeviceSet(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SERIALMATEX_AUTOCMD_DIR", root)
 
 	app := &App{}
 	if err := app.SaveAutoCmds([]AutoCmd{{Type: "TX", Text: "COMMON", Enter: true}}); err != nil {
-		t.Fatalf("save active: %v", err)
+		t.Fatalf("save default: %v", err)
 	}
 	writeCmdSet(t, root, "power", "TX pwr 0\nRX pwr-ok 2\n")
+	if err := app.SwitchAutoCmdSet("power"); err != nil {
+		t.Fatalf("switch active: %v", err)
+	}
 
 	a, _ := newPipeSession(t, 0, "dev-1", "板卡A")
 	a.cfg.CmdSet = "power"
 	b, _ := newPipeSession(t, 1, "dev-2", "板卡B")
 
-	got, err := app.deviceTaskCmds(
-		[]*deviceSession{a, b}, filterAutoCmds(app.GetAutoCmds()))
+	got, err := app.deviceTaskCmds([]*deviceSession{a, b})
 	if err != nil {
 		t.Fatalf("deviceTaskCmds: %v", err)
 	}
@@ -68,7 +75,7 @@ func TestDeviceTaskCmdsUsesPerDeviceSet(t *testing.T) {
 		t.Fatalf("dev-1 命令集不对: %#v", list)
 	}
 	if list := got["dev-2"]; len(list) != 1 || list[0].Text != "COMMON" {
-		t.Fatalf("dev-2 应跟随当前集合: %#v", list)
+		t.Fatalf("dev-2 应使用默认集合: %#v", list)
 	}
 }
 
@@ -80,7 +87,7 @@ func TestDeviceTaskCmdsMissingSetReportsError(t *testing.T) {
 	app := &App{}
 	s, _ := newPipeSession(t, 0, "dev-1", "板卡A")
 	s.cfg.CmdSet = "nope"
-	_, err := app.deviceTaskCmds([]*deviceSession{s}, nil)
+	_, err := app.deviceTaskCmds([]*deviceSession{s})
 	if err == nil || !strings.Contains(err.Error(), "板卡A") || !strings.Contains(err.Error(), "nope") {
 		t.Fatalf("错误应点名设备与命令集，实际 %v", err)
 	}

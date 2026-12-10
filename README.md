@@ -75,7 +75,7 @@ Flash 布局（要求 128 KB 版本，64 KB 的 C8T6 只能放下单槽的裁剪
   * 支持功能键标记：`{ENTER}` `{LF}` `{TAB}` `{ESC}` `{UP}` `{DOWN}` `{LEFT}` `{RIGHT}` `{HOME}` `{END}` `{PGUP}` `{PGDN}` `{DEL}` `{INS}` `{BS}` `{SPACE}` `{0xNN}`，末尾未写回车会自动补 `\r`；
   * **RX 可写多段期望**：用 `{AND}` 连接，例 `RX Width x2{AND}Speed 8GT/s 00` —— 各段在运行时间内都出现过即算命中，顺序不限；
   * `新增`（选中时插到该条上方）/ `删除` / `导入`（读 `.txt` 覆盖列表），内容实时写入 `auto_cmd.txt`；
-  * **每台设备用不同命令集**：DEVICE 的设备弹窗里直接选「命令集」（下拉就是 AUTO CMD 现有的全部集合）；左栏点到哪台设备，AUTO CMD 就自动切到那台的集合，任务执行时每台已连接设备也按自己的集合跑（同一设备内按顺序、设备之间并行）；运行中不切集合，避免打断正在执行的命令；
+  * **每台设备用不同命令集**：DEVICE 的设备弹窗里直接选「命令集」（下拉就是 AUTO CMD 现有的全部集合）；左栏点到哪台设备，AUTO CMD 就自动切到那台的集合，任务执行时每台已连接设备也按自己的集合跑（同一设备内按顺序、设备之间并行）；运行中不切集合，避免打断正在执行的命令；没选过命令集的老设备固定使用「默认」集合，**不会**因为切到别的设备而跟着变；
   * 底部 `启动` / `停止`：运行时按钮外围有顺时针匀速流光，停止时为呼吸灯；
 * **TASK SETTINGS**（左侧顶块，双击弹出独立设置窗口，运行中锁定）：
   * 摘要态：供电设备、供电串口、保存日志、初始状态、异常暂停、运行时间、间隔时间、运行次数；开关、标签与数值同一字号，8 项平铺成 2 列；
@@ -130,7 +130,7 @@ AutoDebugSystem/
 | --- | --- | --- | --- |
 | Windows | 10 / 11（x64） | 运行环境 | 系统自带 |
 | Microsoft Edge WebView2 Runtime | Evergreen（常青版） | 承载界面（Wails 必备） | <https://developer.microsoft.com/microsoft-edge/webview2/> |
-| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.14.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
+| 上位机本体 | `SerialMateX-v<版本>.exe`（如 `SerialMateX-v0.1.15.exe`） | 单文件，无需安装 | 本仓库 Releases 页 |
 | 供电设备串口驱动 | 视被测板而定（如 CH340 / CP210x / FTDI） | 上下电串口 | 芯片厂商官网 |
 
 > 首次启动会在 exe 同级创建 `config\`（`pwr_dev.ini` / `auto_cmd.txt` / `task_config.ini` / `ui_config.ini`）与日志目录；旧版本放在 exe 根目录的这四个文件会在首次启动时自动搬进 `config\`（若 `config\` 里已有同名文件，则以新目录里的为准，旧文件保留不动）。
@@ -182,7 +182,7 @@ cd ../Kernel && make -j4                            # 产出 build/USBto2xUARTto
 ```powershell
 # 前端 + exe 一起编；产物名带版本号，版本号取自 main.go 的 const Version
 powershell -NoProfile -ExecutionPolicy Bypass -File SerialMateX\build.ps1
-# 产出 SerialMateX\build\bin\SerialMateX-v0.1.14.exe
+# 产出 SerialMateX\build\bin\SerialMateX-v0.1.15.exe
 ```
 
 * 只改了 Go 侧、前端 `dist` 已是最新时，加 `-SkipFrontend` 跳过 `npm run build`；

@@ -2077,9 +2077,11 @@ const selectDev = async (d: main.DeviceInfo) => {
   await replayDevBuffer();
 };
 
-// 切到某台设备时，AUTO CMD 跟着切到这台的命令集；运行中（命令列表锁定）不打扰
+// 切到某台设备时，AUTO CMD 跟着切到这台的命令集；运行中（命令列表锁定）不打扰。
+// 没配命令集的设备固定用「默认」集合（与后端一致），不跟随之前那台设备的集合。
 const syncAutoCmdSetForDevice = async (d: main.DeviceInfo) => {
-  const name = String(d.cmdSet ?? '').trim();
+  const name = String(d.cmdSet ?? '').trim()
+    || (autoCmdSets.value.find(s => s.builtin)?.name ?? '默认');
   if (!name || taskLocked.value) return;
   const active = autoCmdSets.value.find(s => s.active);
   if (active && active.name === name) return;
@@ -2158,9 +2160,10 @@ const openDevEditor = async (d?: main.DeviceInfo) => {
       devDraftIsNew.value = true;
     }
     devErr.value = '';
-    // 老配置没写命令集：默认落在当前集合上，保存后这台设备就有明确的集合
+    // 老配置没写命令集：默认落在「默认」集合上（与后端一致，不取当前集合），
+    // 否则切到别的设备再打开这里，会显示成别的设备的集合。
     if (devDraft.value && !devDraft.value.cmdSet) {
-      devDraft.value.cmdSet = autoCmdSets.value.find(s => s.active)?.name ?? autoCmdSets.value[0]?.name ?? '';
+      devDraft.value.cmdSet = autoCmdSets.value.find(s => s.builtin)?.name ?? '默认';
     }
     devModalOpen.value = true;
   } catch (e) {
