@@ -2073,7 +2073,24 @@ const selectDev = async (d: main.DeviceInfo) => {
   if (devSelectedId.value === d.id) return;
   devSelectedId.value = d.id;
   try { await DeviceSelect(d.id); } catch (e) { console.error(e); }
+  await syncAutoCmdSetForDevice(d);
   await replayDevBuffer();
+};
+
+// 切到某台设备时，AUTO CMD 跟着切到这台的命令集；运行中（命令列表锁定）不打扰
+const syncAutoCmdSetForDevice = async (d: main.DeviceInfo) => {
+  const name = String(d.cmdSet ?? '').trim();
+  if (!name || taskLocked.value) return;
+  const active = autoCmdSets.value.find(s => s.active);
+  if (active && active.name === name) return;
+  try {
+    await SwitchAutoCmdSet(name);
+    autoCmdSelected.value = -1;
+    await loadAutoCmdSets();
+    await loadAutoCmds();
+  } catch (e) {
+    console.error('切换设备命令集失败:', e);
+  }
 };
 
 // 切换设备时把该设备缓冲区里的历史输出整体回放一遍：
@@ -2141,6 +2158,10 @@ const openDevEditor = async (d?: main.DeviceInfo) => {
       devDraftIsNew.value = true;
     }
     devErr.value = '';
+    // 老配置没写命令集：默认落在当前集合上，保存后这台设备就有明确的集合
+    if (devDraft.value && !devDraft.value.cmdSet) {
+      devDraft.value.cmdSet = autoCmdSets.value.find(s => s.active)?.name ?? autoCmdSets.value[0]?.name ?? '';
+    }
     devModalOpen.value = true;
   } catch (e) {
     showModal('读取设备配置失败', String(e), 'error');
@@ -3702,7 +3723,6 @@ const writeNote = (text: string, color = 32) => {
               <label class="field-label">命令集</label>
               <div class="field-wrap">
                 <select v-model="devDraft.cmdSet" class="field">
-                  <option value="">跟随 AUTO CMD 当前集合</option>
                   <option v-for="s in autoCmdSets" :key="s.name" :value="s.name">{{ s.name }}</option>
                 </select>
               </div>

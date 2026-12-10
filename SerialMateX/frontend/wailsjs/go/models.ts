@@ -48,6 +48,7 @@ export class DeviceConfig {
     active: boolean;
     detail: string;
     error: string;
+    cmdSet: string;
 
 	    static createFrom(source: any = {}) {
 	        return new DeviceInfo(source);
@@ -65,6 +66,7 @@ export class DeviceConfig {
         this.active = source["active"];
         this.detail = source["detail"];
         this.error = source["error"];
+        this.cmdSet = source["cmdSet"];
 	    }
 	}
 

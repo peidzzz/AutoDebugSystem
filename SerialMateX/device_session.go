@@ -29,6 +29,7 @@ type DeviceInfo struct {
 	Active      bool       `json:"active"` // 是否参与当前运行中的任务
 	Detail      string     `json:"detail"` // 卡片第三行：串口是 波特率/停止位/校验位，SSH 是登录密码
 	Error       string     `json:"error"`  // 最近一次连接失败的原因，连上后清空
+	CmdSet      string     `json:"cmdSet"` // 这台设备任务用的命令集（空 = 跟随当前集合）
 }
 
 // openDeviceTransport 打开一台设备的字节流。串口直接返回 serial.Port；
@@ -114,6 +115,7 @@ func (s *deviceSession) info() DeviceInfo {
 		Active:      s.connected,
 		Detail:      deviceDetail(s.cfg),
 		Error:       s.lastErr,
+		CmdSet:      s.cfg.CmdSet,
 	}
 }
 
