@@ -2011,7 +2011,54 @@ onMounted(async () => {
 
   await nextTick();
   mountTerminal();
+  window.addEventListener('keydown', onGlobalKeydown, true);
 });
+
+// ---- 弹层栈：后打开的弹窗永远压在上面；Esc / 遮罩只关最上层 ----
+// 不再依赖 z-index 与 DOM 顺序：栈里每层按打开顺序 +2 提升 z-index，
+// 这样「任务设置 → 编辑设备参数」这类嵌套弹窗不会再互相盖住。
+const modalStack = ref<string[]>([]);
+const setModalLayer = (id: string, visible: boolean) => {
+  if (visible) {
+    if (!modalStack.value.includes(id)) modalStack.value.push(id);
+  } else {
+    modalStack.value = modalStack.value.filter((x) => x !== id);
+  }
+};
+watch(taskSettingsOpen, (v) => setModalLayer('taskSettings', v));
+watch(showDeviceEditor, (v) => setModalLayer('deviceEditor', v));
+watch(devModalOpen, (v) => setModalLayer('devEditor', v));
+watch(() => modal.show, (v) => setModalLayer('alert', v));
+watch(() => numberDialog.show, (v) => setModalLayer('number', v));
+watch(() => autoCmdDialog.show, (v) => setModalLayer('autoCmd', v));
+watch(autoCmdSetDeleteAsk, (v) => setModalLayer('deleteAsk', v));
+const layerZ = (id: string) => 50 + Math.max(0, modalStack.value.indexOf(id)) * 2;
+const modalCloser = (id: string) => {
+  switch (id) {
+    case 'taskSettings': closeTaskSettings(); break;
+    case 'deviceEditor': cancelDeviceEditor(); break;
+    case 'devEditor': closeDevEditor(); break;
+    case 'alert': closeModal(); break;
+    case 'number': cancelNumberDialog(); break;
+    case 'autoCmd': cancelAutoCmdDialog(); break;
+    case 'deleteAsk': autoCmdSetDeleteAsk.value = false; break;
+  }
+};
+const closeTopLayer = () => {
+  const id = modalStack.value[modalStack.value.length - 1];
+  if (id) modalCloser(id);
+};
+// 遮罩点击：只有点到最上层弹窗的遮罩才关闭，点穿下层无效
+const closeLayerIfTop = (id: string) => {
+  if (modalStack.value[modalStack.value.length - 1] === id) modalCloser(id);
+};
+// 全局 Esc：栈非空时只关最上层；栈为空时完全不拦截（终端里的 Esc 仍原样转发）
+const onGlobalKeydown = (e: KeyboardEvent) => {
+  if (e.key !== 'Escape' || modalStack.value.length === 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeTopLayer();
+};
 
 // 清理定时器防止内存泄漏
 onUnmounted(() => {
@@ -2024,6 +2071,7 @@ onUnmounted(() => {
     pingFlashTimer = null;
   }
   document.removeEventListener('paste', onDocumentPaste);
+  window.removeEventListener('keydown', onGlobalKeydown, true);
   if (devicePollTimer !== 0) {
     window.clearInterval(devicePollTimer);
     devicePollTimer = 0;
@@ -3228,7 +3276,7 @@ const writeNote = (text: string, color = 32) => {
 
       <!-- 删除集合确认：先切回默认那套，再从磁盘删掉这套文件 -->
       <Transition name="modal-fade">
-        <div v-if="autoCmdSetDeleteAsk" class="modal-backdrop modal-backdrop--top">
+        <div v-if="autoCmdSetDeleteAsk" class="modal-backdrop modal-backdrop--top" :style="{ zIndex: layerZ('deleteAsk') }">
           <div class="modal modal--msg" @click.stop>
       <div class="modal-head">
         <div class="modal-title">删除命令集合</div>
@@ -3358,7 +3406,7 @@ const writeNote = (text: string, color = 32) => {
 
     <!-- TASK：设备参数编辑弹窗（新增 / 删除 / 保存 / 取消） -->
     <Transition name="modal-fade">
-      <div v-if="showDeviceEditor" class="modal-backdrop">
+      <div v-if="showDeviceEditor" class="modal-backdrop" :style="{ zIndex: layerZ('deviceEditor') }">
         <div class="modal modal--devices" @click.stop>
           <div class="modal-head">
             <div class="modal-title">
@@ -3524,7 +3572,7 @@ const writeNote = (text: string, color = 32) => {
 
     <!-- TASK：数值编辑弹窗（等待时间 / 延时时间 / 运行次数） -->
     <Transition name="modal-fade">
-      <div v-if="numberDialog.show" class="modal-backdrop modal-backdrop--top">
+      <div v-if="numberDialog.show" class="modal-backdrop modal-backdrop--top" :style="{ zIndex: layerZ('number') }">
         <div class="modal modal--number" @click.stop>
           <div class="modal-head">
             <div class="modal-title">{{ numberDialog.title }}</div>
@@ -3545,7 +3593,7 @@ const writeNote = (text: string, color = 32) => {
 
     <!-- AUTO CMD：命令文本编辑弹窗 -->
     <Transition name="modal-fade">
-      <div v-if="autoCmdDialog.show" class="modal-backdrop modal-backdrop--top">
+      <div v-if="autoCmdDialog.show" class="modal-backdrop modal-backdrop--top" :style="{ zIndex: layerZ('autoCmd') }">
         <div class="modal modal--cmd" @click.stop>
           <div class="modal-head">
             <div class="modal-title">
@@ -3637,7 +3685,7 @@ const writeNote = (text: string, color = 32) => {
     <!-- 自定义弹窗 (Modal) -->
     <Transition name="modal-fade">
       <!-- DEVICE：编辑设备（双击卡片或「+ 添加」打开） -->
-      <div v-if="devModalOpen && devDraft" class="modal-backdrop">
+      <div v-if="devModalOpen && devDraft" class="modal-backdrop" :style="{ zIndex: layerZ('devEditor') }">
         <div class="modal modal--device" @click.stop>
           <div class="modal-head">
             <div class="modal-title">{{ devDraftIsNew ? '添加设备' : '编辑设备' }}</div>
@@ -3742,7 +3790,7 @@ const writeNote = (text: string, color = 32) => {
         </div>
       </div>
 
-      <div v-if="modal.show" class="modal-backdrop">
+      <div v-if="modal.show" class="modal-backdrop" :style="{ zIndex: layerZ('alert') }">
         <div class="modal modal--msg" @click.stop>
           <div class="modal-head">
             <div class="modal-title" :class="modal.type === 'error' ? 'is-error' : ''">
@@ -3766,7 +3814,7 @@ const writeNote = (text: string, color = 32) => {
 
     <Transition name="modal-fade">
       <!-- TASK SETTINGS 编辑窗口：左栏只显示摘要，双击打开这里编辑（参数与旧面板一致） -->
-      <div v-if="taskSettingsOpen" class="modal-backdrop" @click.self="closeTaskSettings">
+      <div v-if="taskSettingsOpen" class="modal-backdrop" :style="{ zIndex: layerZ('taskSettings') }" @click.self="closeLayerIfTop('taskSettings')">
         <div class="modal modal--task" @click.stop>
           <div class="modal-head">
             <div class="modal-title">任务设置</div>
