@@ -2127,7 +2127,7 @@ const selectDev = async (d: main.DeviceInfo) => {
 
 // 切到某台设备时，AUTO CMD 跟着切到这台的命令集；运行中（命令列表锁定）不打扰。
 // 没配命令集的设备固定用「默认」集合（与后端一致），不跟随之前那台设备的集合。
-const syncAutoCmdSetForDevice = async (d: main.DeviceInfo) => {
+const syncAutoCmdSetForDevice = async (d: { cmdSet?: string | null }) => {
   const name = String(d.cmdSet ?? '').trim()
     || (autoCmdSets.value.find(s => s.builtin)?.name ?? '默认');
   if (!name || taskLocked.value) return;
@@ -2244,6 +2244,9 @@ const saveDevDraft = async () => {
     await SaveDevices(list);
     closeDevEditor();
     await loadDevList();
+    // 编辑完设备参数（尤其是命令集）后，AUTO CMD 立即跟着切到这台设备选中的命令集，
+    // 不用再去点一下设备行才刷新。
+    await syncAutoCmdSetForDevice(payload);
   } catch (e) {
     devErr.value = String(e).replace(/^Error:\s*/, '');
   }
@@ -2931,41 +2934,42 @@ const writeNote = (text: string, color = 32) => {
           <div class="panel-body">
             <!-- 只读摘要：供电设备 / 串口 / 日志 / 初始状态 / 异常暂停 / 时间与次数（两列，节省高度） -->
             <div class="meta-grid">
-              <div class="meta-cell">
+              <div class="meta-cell meta-wide">
                 <span class="meta-label">供电设备</span>
                 <span class="meta-value truncate" :title="selectedDeviceName || '未找到设备'">{{ selectedDeviceName || '未找到设备' }}</span>
               </div>
-              <div class="meta-cell">
+              <div class="meta-cell meta-wide">
                 <span class="meta-label">供电串口</span>
                 <span class="meta-value mono">{{ selectedDevice?.port || '—' }}</span>
               </div>
-              <div class="meta-cell">
+              <!-- 左列：保存日志 / 初始状态 / 异常暂停；右列：运行时间 / 间隔时间 / 运行次数 -->
+              <div class="meta-cell meta-cell--left">
                 <span class="meta-label">保存日志</span>
                 <span class="meta-value">
                   <span class="chip" :class="taskConfig.saveLog ? 'is-ok' : 'is-off'">{{ taskConfig.saveLog ? '开' : '关' }}</span>
                 </span>
               </div>
-              <div class="meta-cell">
+              <div class="meta-cell meta-cell--right">
+                <span class="meta-label">运行时间</span>
+                <span class="meta-value">{{ taskConfig.waitSeconds }}<span class="stat-sub">秒</span></span>
+              </div>
+              <div class="meta-cell meta-cell--left">
                 <span class="meta-label">初始状态</span>
                 <span class="meta-value">
                   <span class="chip" :class="taskConfig.initialState ? 'is-ok' : 'is-off'">{{ taskConfig.initialState ? '开' : '关' }}</span>
                 </span>
               </div>
-              <div class="meta-cell">
+              <div class="meta-cell meta-cell--right">
+                <span class="meta-label">间隔时间</span>
+                <span class="meta-value">{{ taskConfig.delaySeconds }}<span class="stat-sub">秒</span></span>
+              </div>
+              <div class="meta-cell meta-cell--left">
                 <span class="meta-label">异常暂停</span>
                 <span class="meta-value">
                   <span class="chip" :class="taskConfig.abnormalPause ? 'is-ok' : 'is-off'">{{ taskConfig.abnormalPause ? '开' : '关' }}</span>
                 </span>
               </div>
-              <div class="meta-cell">
-                <span class="meta-label">运行时间</span>
-                <span class="meta-value">{{ taskConfig.waitSeconds }}<span class="stat-sub">秒</span></span>
-              </div>
-              <div class="meta-cell">
-                <span class="meta-label">间隔时间</span>
-                <span class="meta-value">{{ taskConfig.delaySeconds }}<span class="stat-sub">秒</span></span>
-              </div>
-              <div class="meta-cell">
+              <div class="meta-cell meta-cell--right">
                 <span class="meta-label">运行次数</span>
                 <span class="meta-value">{{ taskConfig.runCount }}<span class="stat-sub">次</span></span>
               </div>
@@ -4190,14 +4194,19 @@ const writeNote = (text: string, color = 32) => {
 .dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 252px; }
 /* DEVICE SETTINGS：只保留 4 台设备的高度，第 5 台起在框内上下滚动 */
 .dev-list--limit {
-  min-height: 0;
-  max-height: 256px;
+  /* 固定 4 台的高度（4×59 + 3×6 ≈ 254），设备少时也不缩，避免下方板块上下跳 */
+  height: 256px;
+  min-height: 256px;
   overflow-y: auto;
   padding-right: 2px;
 }
 .head-tools { display: flex; align-items: center; gap: 8px; }
 /* TASK SETTINGS 只读摘要：两列小卡片，比单行 8 行更省高度 */
 .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; }
+.meta-wide { grid-column: 1 / -1; }
+/* 显式指定列：左列（保存日志 / 初始状态 / 异常暂停）与右列（时间 / 次数）各占三行 */
+.meta-cell--left { grid-column: 1; }
+.meta-cell--right { grid-column: 2; }
 .meta-cell { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; padding: 0; border-radius: 0; background: none; }
 .meta-label { flex: none; font-size: 11px; letter-spacing: .03em; color: var(--text-sub); white-space: nowrap; }
 .meta-value { min-width: 0; font-size: 11px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
