@@ -292,3 +292,36 @@ func TestSerialPortBusyDetection(t *testing.T) {
 		t.Fatal("nil 不应算被占用")
 	}
 }
+
+// DECCKM（应用光标键模式）跟踪：minicom 启动时发 ESC [ ? 1 h，退出时发 ESC [ ? 1 l；
+// 序列可能被读块切开，必须能拼回来，否则 AUTO CMD 的方向键会退回 CSI 形式。
+func TestTrackTerminalModes(t *testing.T) {
+	s := newDeviceSession(DeviceConfig{ID: "dev-1"}, 0)
+
+	s.mu.Lock()
+	s.trackTerminalModes([]byte("hello\x1b[?1"))
+	s.mu.Unlock()
+	if s.appCursorKeys() {
+		t.Fatal("半截序列不应打开应用光标键模式")
+	}
+
+	s.mu.Lock()
+	s.trackTerminalModes([]byte("h\x1b="))
+	s.mu.Unlock()
+	if !s.appCursorKeys() {
+		t.Fatal("跨读块的 ESC [ ? 1 h 应打开应用光标键模式")
+	}
+
+	s.mu.Lock()
+	s.trackTerminalModes([]byte("\x1b[?1l"))
+	s.mu.Unlock()
+	if s.appCursorKeys() {
+		t.Fatal("ESC [ ? 1 l 应关闭应用光标键模式")
+	}
+
+	// 应用模式下 {DOWN} 必须发 SS3，否则 ncurses 只吃掉一个 ESC，等于在 minicom 里退出菜单。
+	payload, err := encodeCmdPayloadMode("x{DOWN}", false, false, s.appCursorKeys())
+	if err != nil || string(payload) != "x\x1b[B" {
+		t.Fatalf("普通模式 {DOWN} = %q (err=%v)，期望 x\\x1b[B", string(payload), err)
+	}
+}

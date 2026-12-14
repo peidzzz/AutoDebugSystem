@@ -228,7 +228,9 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 			log.appendMarked(line + "\n")
 			a.notifyNote(at, line)
 		} else {
-			payload, encErr := encodeCmdPayload(cmd.Text, cmd.Hex, cmd.Enter)
+			// 方向键按远端终端当前模式展开：minicom 等全屏程序开着 DECCKM，
+			// 必须发 SS3（ESC O B），发 CSI 会被 ncurses 当成单独 ESC 而退出菜单。
+			payload, encErr := encodeCmdPayloadMode(cmd.Text, cmd.Hex, cmd.Enter, s.appCursorKeys())
 			if encErr != nil {
 				t.set(func(rt *TaskRuntime) { rt.Message = fmt.Sprintf("第 %d 条命令编码失败：%v", i+1, encErr) })
 				return false, fmt.Sprintf("命令 %d（%s %q）编码失败：%v", i+1, cmd.Type, cmd.Text, encErr)

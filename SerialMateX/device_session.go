@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -87,6 +88,14 @@ type deviceSession struct {
 	ring *rxRing
 	rx   *rxChan
 
+	// appCursor 记录远端程序是否打开了「应用光标键模式」(DECCKM)。
+	// minicom / ncurses 全屏界面会发 ESC [ ? 1 h 打开它，这时方向键的正确字节是
+	// SS3 形式（ESC O A）；发 CSI 形式（ESC [ A）时 ncurses 认不出，会把开头的
+	// ESC 当成单独按下的 ESC —— 在 minicom 里 ESC 就是退出当前菜单，
+	// 于是 AUTO CMD 的 {DOWN} 看起来像“退出指令”。modeTail 用来跨读块拼接半截序列。
+	appCursor bool
+	modeTail  []byte
+
 	idx int // 在 App.devices 里的下标，事件里用它标识设备
 
 	// sendHook 是给“兼容旧串口连接”的合成会话用的：写数据直接走旧路径。
@@ -95,6 +104,40 @@ type deviceSession struct {
 
 func newDeviceSession(cfg DeviceConfig, idx int) *deviceSession {
 	return &deviceSession{cfg: cfg, ring: newRxRing(rxRingCapacity), rx: &rxChan{}, idx: idx}
+}
+
+// trackTerminalModes 从接收字节里跟踪 DECCKM（应用光标键模式）开关。
+// 调用方需持有 s.mu。
+func (s *deviceSession) trackTerminalModes(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	scan := append(s.modeTail, data...)
+	setSeq := []byte("\x1b[?1h")
+	resetSeq := []byte("\x1b[?1l")
+	for i := 0; i+len(setSeq) <= len(scan); i++ {
+		switch {
+		case bytes.HasPrefix(scan[i:], setSeq):
+			s.appCursor = true
+			i += len(setSeq) - 1
+		case bytes.HasPrefix(scan[i:], resetSeq):
+			s.appCursor = false
+			i += len(resetSeq) - 1
+		}
+	}
+	keep := len(setSeq) - 1
+	if len(scan) > keep {
+		s.modeTail = append(s.modeTail[:0], scan[len(scan)-keep:]...)
+		return
+	}
+	s.modeTail = append(s.modeTail[:0], scan...)
+}
+
+// appCursorKeys 报告远端程序当前是否处于应用光标键模式（方向键要发 SS3 形式）。
+func (s *deviceSession) appCursorKeys() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appCursor
 }
 
 // id 返回稳定的设备 ID。
@@ -331,6 +374,8 @@ func (a *App) deviceOpenAsync(s *deviceSession, cfg DeviceConfig, gen uint64) {
 	s.lastErr = ""
 	s.ring.Reset()
 	s.rx.clear()
+	s.appCursor = false
+	s.modeTail = s.modeTail[:0]
 	s.mu.Unlock()
 
 	a.emitDeviceState(s, true, "")
@@ -355,6 +400,8 @@ func (a *App) deviceReadLoop(s *deviceSession, gen uint64, rwc io.ReadWriteClose
 			graceful := s.closing
 			s.connected = false
 			s.rwc = nil
+			s.appCursor = false
+			s.modeTail = s.modeTail[:0]
 			if !graceful {
 				s.lastErr = err.Error()
 			}
@@ -374,6 +421,7 @@ func (a *App) deviceReadLoop(s *deviceSession, gen uint64, rwc io.ReadWriteClose
 func (a *App) deviceData(s *deviceSession, data []byte) {
 	s.mu.Lock()
 	s.ring.Write(data)
+	s.trackTerminalModes(data)
 	s.mu.Unlock()
 
 	plain := s.rx.feed(data)

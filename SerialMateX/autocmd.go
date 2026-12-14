@@ -390,9 +390,25 @@ func findAndSeparator(text string) (int, int) {
 // decodeCmdText 把命令文本里的 {ENTER} / {UP} / {0x1B} 之类标记换成实际字节。
 // 认不出的花括号内容原样保留，方便用户写普通文本。
 func decodeCmdText(text string) string {
+	return decodeCmdTextMode(text, false)
+}
+
+// decodeCmdTextMode 与 decodeCmdText 相同，但可以按远端终端当前的光标键模式选择序列：
+// 普通模式下方向键是 CSI（ESC [ A），应用光标键模式（minicom 等全屏程序设置的 DECCKM）
+// 下必须是 SS3（ESC O A）。发错形式时 ncurses 会把 CSI 序列只吃掉一个 ESC —— 等于按了
+// 退出键，minicom 菜单会直接关闭。Home / End 同理；PgUp / PgDn / Del / Ins 两种模式相同。
+func decodeCmdTextMode(text string, appCursor bool) string {
 	table := make(map[string]string, len(cmdKeyTokens))
 	for _, tk := range cmdKeyTokens {
 		table[tk.name] = tk.seq
+	}
+	if appCursor {
+		table["UP"] = "\x1bOA"
+		table["DOWN"] = "\x1bOB"
+		table["RIGHT"] = "\x1bOC"
+		table["LEFT"] = "\x1bOD"
+		table["HOME"] = "\x1bOH"
+		table["END"] = "\x1bOF"
 	}
 
 	var b strings.Builder
@@ -524,6 +540,12 @@ func decodeHexToken(inner string) (string, bool) {
 //   - 否则展开 {ENTER} / {UP} 之类功能键标记，并裁掉尾部空格 / 制表符；
 //   - withEnter 且末字节不是回车（CR / LF）时补一个 CR，保证下位机能识别到一条完整命令。
 func encodeCmdPayload(text string, asHex, withEnter bool) ([]byte, error) {
+	return encodeCmdPayloadMode(text, asHex, withEnter, false)
+}
+
+// encodeCmdPayloadMode 是 encodeCmdPayload 的按终端模式版本：appCursor 为真时
+// 方向键 / Home / End 展开成 SS3 序列（minicom 这类全屏程序要求的形式）。
+func encodeCmdPayloadMode(text string, asHex, withEnter, appCursor bool) ([]byte, error) {
 	var payload []byte
 	if asHex {
 		b, err := parseHexBytes(text)
@@ -533,7 +555,7 @@ func encodeCmdPayload(text string, asHex, withEnter bool) ([]byte, error) {
 		payload = b
 	} else {
 		// 只裁尾部的空格 / 制表符：显式写在末尾的 \r / \n 要保留，交给下面的 withEnter 判断。
-		payload = []byte(strings.TrimRight(decodeCmdText(text), " \t"))
+		payload = []byte(strings.TrimRight(decodeCmdTextMode(text, appCursor), " \t"))
 	}
 	if withEnter && !strings.HasSuffix(string(payload), "\r") && !strings.HasSuffix(string(payload), "\n") {
 		payload = append(payload, '\r')

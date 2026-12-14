@@ -303,6 +303,25 @@ func TestDecodeCmdText(t *testing.T) {
 	}
 }
 
+// 应用光标键模式（minicom / ncurses 全屏界面）下方向键与 Home/End 要发 SS3：
+// 发 CSI 形式会被 ncurses 只吃掉一个 ESC，等于在 minicom 里按了退出键。
+func TestDecodeCmdTextAppCursor(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"{UP}{DOWN}{LEFT}{RIGHT}", "\x1bOA\x1bOB\x1bOD\x1bOC"},
+		{"{HOME}{END}", "\x1bOH\x1bOF"},
+		{"{PGUP}{PGDN}{DEL}{INS}", "\x1b[5~\x1b[6~\x1b[3~\x1b[2~"},
+		{"{ENTER}plain", "\rplain"},
+	}
+	for _, c := range cases {
+		if got := decodeCmdTextMode(c.in, true); got != c.want {
+			t.Fatalf("decodeCmdTextMode(%q, true) = %q, 期望 %q", c.in, got, c.want)
+		}
+	}
+	if got, err := encodeCmdPayloadMode("x{DOWN}", false, false, true); err != nil || string(got) != "x\x1bOB" {
+		t.Fatalf("encodeCmdPayloadMode 应用光标键模式 = %q (err=%v)，期望 %q", string(got), err, "x\x1bOB")
+	}
+}
+
 func TestBuildTxPayload(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"AT+RST", "AT+RST\r"},
