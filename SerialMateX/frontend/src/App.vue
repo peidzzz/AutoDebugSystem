@@ -3373,22 +3373,14 @@ const writeNote = (text: string, color = 32) => {
           <template v-else>
       <!-- 流光用 SVG 描边 + pathLength 归一化：整圈按弧长匀速跑，长短边不会有快慢差。
            不用 viewBox 拉伸：几何尺寸直接按像素写在 CSS 里，四边内缩一致，
-           描边落在按钮外的 padding 间隙里，不会被按钮盖住（旧版横向内缩被拉大导致左右两边被遮）。 -->
+           描边落在按钮外的 padding 间隙里，不会被按钮盖住（旧版横向内缩被拉大导致左右两边被遮）。
+           两条亮线纯色（不用渐变，四周亮度一致），dasharray 12/38/12/38 让它们正好相隔 180°。 -->
       <svg v-if="taskRt.running" class="run-ring__svg" aria-hidden="true">
-        <defs>
-          <linearGradient id="runRingGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="rgba(255,255,255,0.35)" />
-            <stop offset="45%" stop-color="var(--col-primary)" />
-            <stop offset="100%" stop-color="#ffffff" />
-          </linearGradient>
-        </defs>
         <!-- 底圈：让边框始终是“一圈环”，不至于在暗处看不见 -->
-        <rect class="run-ring__rect" fill="none"
-              stroke="rgba(255,255,255,0.30)" stroke-width="2.5" />
-        <!-- 高光段：沿整圈匀速流动 -->
-        <rect class="run-ring__rect run-ring__dash" fill="none"
-              stroke="url(#runRingGrad)" stroke-width="2.5" stroke-linecap="round"
-              pathLength="100" stroke-dasharray="20 80" />
+        <rect class="run-ring__rect run-ring__track" fill="none" stroke-width="2.5" />
+        <!-- 两条 180° 相对的亮线，沿整圈匀速流动 -->
+        <rect class="run-ring__rect run-ring__streak" fill="none" stroke-width="2.5"
+              stroke-linecap="round" pathLength="100" stroke-dasharray="12 38 12 38" />
       </svg>
       <button @click="toggleAutoRun"
               :disabled="!taskRt.running && !canStartTask"
@@ -5161,11 +5153,15 @@ const writeNote = (text: string, color = 32) => {
   rx: 10.5px;
   ry: 10.5px;
 }
-.run-ring__dash { animation: run-ring-flow 2.4s linear infinite; }
-@keyframes run-ring-flow {
-  from { stroke-dashoffset: 100; }
-  to { stroke-dashoffset: 0; }
+/* 底圈与两条亮线都用纯色：不用渐变，四条边的亮度完全一致。
+   亮线相位 0 / 50 各一段（12% 长），正好相隔半圈；虚线偏移量走完一整圈回到原位，循环无跳变。 */
+.run-ring__track { stroke: color-mix(in srgb, var(--col-primary) 20%, transparent); }
+.run-ring__streak {
+  stroke: color-mix(in srgb, var(--col-primary) 90%, #fff);
+  animation: run-ring-flow 2.2s linear infinite;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--col-primary) 55%, transparent));
 }
+@keyframes run-ring-flow { to { stroke-dashoffset: -100; } }
 @keyframes breath-ring {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
