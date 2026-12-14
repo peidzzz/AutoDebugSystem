@@ -3373,14 +3373,19 @@ const writeNote = (text: string, color = 32) => {
           <template v-else>
       <!-- 流光用 SVG 描边 + pathLength 归一化：整圈按弧长匀速跑，长短边不会有快慢差。
            不用 viewBox 拉伸：几何尺寸直接按像素写在 CSS 里，四边内缩一致，
-           描边落在按钮外的 padding 间隙里，不会被按钮盖住（旧版横向内缩被拉大导致左右两边被遮）。
-           两条亮线纯色（不用渐变，四周亮度一致），dasharray 12/38/12/38 让它们正好相隔 180°。 -->
+           描边落在按钮外的 padding 间隙里，不会被按钮盖住。
+           两条相隔 180° 的流光头，每颗头后面叠 10 层同形状、逐层延后相位且渐隐的亮线构成拖尾，
+           颜色一律纯色（不用渐变），所以不会有“左边亮右边暗”的方向性差异，只会顺着路径渐隐。 -->
       <svg v-if="taskRt.running" class="run-ring__svg" aria-hidden="true">
-        <!-- 底圈：让边框始终是“一圈环”，不至于在暗处看不见 -->
         <rect class="run-ring__rect run-ring__track" fill="none" stroke-width="2.5" />
-        <!-- 两条 180° 相对的亮线，沿整圈匀速流动 -->
-        <rect class="run-ring__rect run-ring__streak" fill="none" stroke-width="2.5"
-              stroke-linecap="round" pathLength="100" stroke-dasharray="12 38 12 38" />
+        <!-- 拖尾：i 越小越靠后（相位更早、不透明度更低），i 最大的一层就是流光头 -->
+        <rect v-for="i in 10" :key="i" class="run-ring__rect run-ring__streak" fill="none"
+              stroke-width="2.5" stroke-linecap="round" pathLength="100"
+              stroke-dasharray="12 38 12 38"
+              :style="{ animationDelay: (-1 + (10 - i) * 0.045) + 's', opacity: +(0.08 + i * 0.1).toFixed(2) }" />
+        <!-- 头部光晕：同一相位、加粗后高斯模糊，让流光的“头”带一点柔光 -->
+        <rect class="run-ring__rect run-ring__halo" fill="none" stroke-width="6.5" stroke-linecap="round"
+              pathLength="100" stroke-dasharray="12 38 12 38" style="animation-delay:-1s" />
       </svg>
       <button @click="toggleAutoRun"
               :disabled="!taskRt.running && !canStartTask"
@@ -5153,13 +5158,19 @@ const writeNote = (text: string, color = 32) => {
   rx: 10.5px;
   ry: 10.5px;
 }
-/* 底圈与两条亮线都用纯色：不用渐变，四条边的亮度完全一致。
-   亮线相位 0 / 50 各一段（12% 长），正好相隔半圈；虚线偏移量走完一整圈回到原位，循环无跳变。 */
+/* 底圈、拖尾、光晕都用纯色：不用渐变，不会有方向性明暗差；拖尾的渐隐完全由逐层 opacity 叠出来。
+   每层相位 0 / 50 各一段（12% 长），两条流光头相隔半圈；虚线偏移走完一整圈回到原位，循环无跳变。
+   10 层拖尾逐层延后 0.045s、透明度 0.18→0.98（4s 一圈时相邻两层差 1.125% 弧长），拼出平滑的彗尾。 */
 .run-ring__track { stroke: color-mix(in srgb, var(--col-primary) 20%, transparent); }
 .run-ring__streak {
-  stroke: color-mix(in srgb, var(--col-primary) 90%, #fff);
-  animation: run-ring-flow 2.2s linear infinite;
-  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--col-primary) 55%, transparent));
+  stroke: color-mix(in srgb, var(--col-primary) 82%, #fff);
+  animation: run-ring-flow 4s linear infinite;
+}
+.run-ring__halo {
+  stroke: color-mix(in srgb, var(--col-primary) 60%, #fff);
+  opacity: 0.45;
+  filter: blur(3.5px);
+  animation: run-ring-flow 4s linear infinite;
 }
 @keyframes run-ring-flow { to { stroke-dashoffset: -100; } }
 @keyframes breath-ring {
