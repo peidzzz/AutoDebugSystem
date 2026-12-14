@@ -4202,7 +4202,8 @@ const writeNote = (text: string, color = 32) => {
 }
 .head-tools { display: flex; align-items: center; gap: 8px; }
 /* TASK SETTINGS 只读摘要：两列小卡片，比单行 8 行更省高度 */
-.meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; }
+/* 同一行的左右两格按文字基线对齐（保存日志 ↔ 运行时间……），标签和值才不会错位 */
+.meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; align-items: baseline; }
 .meta-wide { grid-column: 1 / -1; }
 /* 显式指定列：左列（保存日志 / 初始状态 / 异常暂停）与右列（时间 / 次数）各占三行 */
 .meta-cell--left { grid-column: 1; }
@@ -4210,6 +4211,15 @@ const writeNote = (text: string, color = 32) => {
 .meta-cell { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; padding: 0; border-radius: 0; background: none; }
 .meta-label { flex: none; font-size: 11px; letter-spacing: .03em; color: var(--text-sub); white-space: nowrap; }
 .meta-value { min-width: 0; font-size: 11px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 摘要里的「开 / 关」小框：高度与标签文字一致，不再比一行字高一截 */
+.meta-value .chip {
+  height: 12px;
+  min-width: 26px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+}
 /* DISPLAY：Hex 显示 / 自动滚屏 与标题同一行 */
 .display-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .dev-card {
@@ -4255,6 +4265,8 @@ const writeNote = (text: string, color = 32) => {
   flex-direction: column;
   gap: 2px;
 }
+/* 左栏最后一块（TASK STATUS）：底部留白收窄，给默认窗口留出余量，避免整栏出现滚动条 */
+.rail-body > section:last-child .panel-body { padding-bottom: 4px; }
 .eyebrow {
   font-size: 10px;
   font-weight: 650;
