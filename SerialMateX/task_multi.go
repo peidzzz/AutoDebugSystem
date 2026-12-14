@@ -177,6 +177,12 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 	t := &a.task
 	log := t.deviceLog(s.id())
 
+	// txSinceClear 记录“上次清空接收上下文之后是否发过 TX”。
+	// 设备对 TX 的应答可能在 RX 步骤开始之前就已到达（无延时立刻回复时必然如此），
+	// 这时 RX 不能再清缓冲，否则会把已到达的应答清掉——表现为
+	// RX MONITOR 里看得到数据，RX 判定却永远不命中。
+	txSinceClear := false
+
 	for i, cmd := range cmds {
 		if t.stopped() {
 			return false, fmt.Sprintf("命令 %d 未执行：任务已停止", i+1)
@@ -196,8 +202,12 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 		})
 
 		if strings.EqualFold(cmd.Type, "RX") {
-			// 只认“开始等待之后”收到的数据：先清空缓冲，避免上一轮/上一条的旧数据立刻命中
-			s.rx.clear()
+			// 前面发过 TX：缓冲里留着的就是这条 TX 的应答（含延时期间到达的），直接判定；
+			// 没有前置 TX（RX 开头或连续 RX）：清空缓冲，避免上一轮/上一条的旧数据立刻命中。
+			if !txSinceClear {
+				s.rx.clear()
+			}
+			txSinceClear = false
 			parts := splitRxExpectations(cmd.Text)
 			matched := false
 			var missing []string
@@ -228,6 +238,10 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 			log.appendMarked(line + "\n")
 			a.notifyNote(at, line)
 		} else {
+			// 发送之前清空：这条命令的应答（哪怕零延时立刻回来）一定落在清空之后，
+			// 后续 RX 步骤能完整看到；若放到 RX 开始时再清，快应答会被清掉。
+			s.rx.clear()
+			txSinceClear = true
 			// 方向键按远端终端当前模式展开：minicom 等全屏程序开着 DECCKM，
 			// 必须发 SS3（ESC O B），发 CSI 会被 ncurses 当成单独 ESC 而退出菜单。
 			payload, encErr := encodeCmdPayloadMode(cmd.Text, cmd.Hex, cmd.Enter, s.appCursorKeys())

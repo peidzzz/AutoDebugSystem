@@ -29,7 +29,8 @@ func (r *rxChan) text() string {
 	return r.vt.String()
 }
 
-// clear 清空接收上下文：RX 只认「开始等待之后」到达的数据。
+// clear 清空接收上下文。调用时机：每轮开始、TX 发送之前、以及没有前置 TX 的 RX 开始处；
+// 保证 RX 判定只认「本轮 / 本条 TX 之后」到达的数据，又不会把先于 RX 步骤到达的快应答清掉。
 func (r *rxChan) clear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

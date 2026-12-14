@@ -75,6 +75,77 @@ func TestRunCommandsOnWritesTxAndLogs(t *testing.T) {
 	}
 }
 
+// instantReply 是一台“零延时立刻应答”的假设备：Write 收到 TX 的同时就把应答
+// 喂进判定上下文——应答严格先于 RX 步骤开始到达，正是线上丢判定的时序。
+type instantReply struct{ s *deviceSession }
+
+func (w instantReply) Write(p []byte) (int, error) {
+	w.s.rx.feed([]byte("OK\r\n"))
+	return len(p), nil
+}
+func (w instantReply) Read(p []byte) (int, error) { return 0, io.EOF }
+func (w instantReply) Close() error               { return nil }
+
+// 回归：TX 无延时、设备立刻回复时，RX 必须命中。
+// 旧实现在 RX 步骤开始处 clear()，会把先于 RX 到达的应答清掉，
+// 表现为 RX MONITOR 看得到数据、判定却超时。
+func TestRunCommandsRxKeepsImmediateResponse(t *testing.T) {
+	app := &App{}
+	app.task.setDeviceLogs(nil)
+
+	s := &deviceSession{
+		cfg:       DeviceConfig{ID: "dev-1", Name: "快应答", Kind: DeviceSerial, Port: "COMX"},
+		connected: true,
+		ring:      newRxRing(1024),
+		rx:        &rxChan{},
+	}
+	s.rwc = instantReply{s: s}
+
+	cmds := []AutoCmd{
+		{Type: "TX", Text: "AT", Enter: true}, // Number=0：无延时
+		{Type: "RX", Text: "OK"},
+	}
+	complete, reason := app.runCommandsOn(s, cmds, time.Now().Add(2*time.Second), context.Background())
+	if !complete {
+		t.Fatalf("零延时快应答应命中，实际 %q", reason)
+	}
+}
+
+// 回归：TX 带延时、应答在延时期间到达（一次性输出，不会重复），RX 也必须命中。
+func TestRunCommandsRxKeepsResponseArrivedDuringDelay(t *testing.T) {
+	app := &App{}
+	app.task.setDeviceLogs(nil)
+	s, _ := newPipeSession(t, 0, "dev-1", "板卡A")
+
+	go func() {
+		time.Sleep(200 * time.Millisecond) // 落在 TX 的 1s 延时里
+		s.rx.feed([]byte("BOOT DONE\n"))
+	}()
+
+	cmds := []AutoCmd{
+		{Type: "TX", Text: "reboot", Enter: true, Number: 1},
+		{Type: "RX", Text: "BOOT DONE"},
+	}
+	complete, reason := app.runCommandsOn(s, cmds, time.Now().Add(4*time.Second), context.Background())
+	if !complete {
+		t.Fatalf("延时期间到达的一次性应答应命中，实际 %q", reason)
+	}
+}
+
+// 语义保持：没有前置 TX 的 RX 仍只认“开始等待之后”的数据，旧数据不会立刻命中。
+func TestRunCommandsRxWithoutTxStillClearsStale(t *testing.T) {
+	app := &App{}
+	app.task.setDeviceLogs(nil)
+	s, _ := newPipeSession(t, 0, "dev-1", "板卡A")
+
+	s.rx.feed([]byte("STALE\n")) // 上一轮留下的旧数据
+	cmds := []AutoCmd{{Type: "RX", Text: "STALE"}}
+	complete, _ := app.runCommandsOn(s, cmds, time.Now().Add(300*time.Millisecond), context.Background())
+	if complete {
+		t.Fatal("无前置 TX 时，旧数据不应让 RX 立刻命中")
+	}
+}
+
 func TestRunCommandsEverywhereReportsDeviceName(t *testing.T) {
 	app := &App{}
 	app.task.setDeviceLogs(nil)
