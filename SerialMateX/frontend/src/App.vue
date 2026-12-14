@@ -2946,7 +2946,7 @@ const writeNote = (text: string, color = 32) => {
               <div class="meta-cell meta-cell--left">
                 <span class="meta-label">保存日志</span>
                 <span class="meta-value">
-                  <span class="chip" :class="taskConfig.saveLog ? 'is-ok' : 'is-off'">{{ taskConfig.saveLog ? '开' : '关' }}</span>
+                  <span class="chip" :class="taskConfig.saveLog ? 'is-ok' : 'is-off'">{{ taskConfig.saveLog ? 'ON' : 'OFF' }}</span>
                 </span>
               </div>
               <div class="meta-cell meta-cell--right">
@@ -2956,7 +2956,7 @@ const writeNote = (text: string, color = 32) => {
               <div class="meta-cell meta-cell--left">
                 <span class="meta-label">初始状态</span>
                 <span class="meta-value">
-                  <span class="chip" :class="taskConfig.initialState ? 'is-ok' : 'is-off'">{{ taskConfig.initialState ? '开' : '关' }}</span>
+                  <span class="chip" :class="taskConfig.initialState ? 'is-ok' : 'is-off'">{{ taskConfig.initialState ? 'ON' : 'OFF' }}</span>
                 </span>
               </div>
               <div class="meta-cell meta-cell--right">
@@ -2966,7 +2966,7 @@ const writeNote = (text: string, color = 32) => {
               <div class="meta-cell meta-cell--left">
                 <span class="meta-label">异常暂停</span>
                 <span class="meta-value">
-                  <span class="chip" :class="taskConfig.abnormalPause ? 'is-ok' : 'is-off'">{{ taskConfig.abnormalPause ? '开' : '关' }}</span>
+                  <span class="chip" :class="taskConfig.abnormalPause ? 'is-ok' : 'is-off'">{{ taskConfig.abnormalPause ? 'ON' : 'OFF' }}</span>
                 </span>
               </div>
               <div class="meta-cell meta-cell--right">
