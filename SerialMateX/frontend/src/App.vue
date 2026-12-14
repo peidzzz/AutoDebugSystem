@@ -1354,8 +1354,6 @@ const ESC_KEYS: Record<string, string> = {
   Escape: '\x1b',
 };
 
-const RX_HINT = '点击这里后直接键入即可发送（Enter 发回车、↑/↓ 翻历史、Backspace 发 0x7F、Esc/Delete/←/→/Home/End/PgUp/PgDn 发转义序列、Ctrl+字母 发 0x01–0x1A；选中文本可 Ctrl+C 复制、Ctrl+V 直接发给下位机）';
-
 // 滚到底：只在"自动滚屏"打开时生效，等 DOM 更新完再设 scrollTop
 const scrollLogToEnd = () => {
   if (!autoScroll.value) return;
@@ -3111,7 +3109,6 @@ const writeNote = (text: string, color = 32) => {
           <button class="rx-search-step" title="下一个（Enter）" @click="rxSearchStep(true)">↓</button>
         </template>
       </div>
-      <span v-if="devConnectedCount > 0 && !rxSearchOpen" class="bar-hint">点击接收区即可直接键入发送</span>
           </div>
           <div class="bar-group bar-group--end">
       <div class="seg seg--xs">
@@ -3143,7 +3140,6 @@ const writeNote = (text: string, color = 32) => {
             readonly
             class="rx-text custom-scrollbar"
             :value="receivedData"
-            :placeholder="RX_HINT"
             @keydown="onRxKeydown"
             @paste="onRxPaste"></textarea>
       </section>
@@ -4192,11 +4188,11 @@ const writeNote = (text: string, color = 32) => {
 .dev-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 /* 设备少时也保留 4 台的高度（4×46 + 3×6 ≈ 200），第 5 台起在框内滚动 */
 .dev-list { display: flex; flex-direction: column; gap: 6px; min-height: 252px; }
-/* DEVICE SETTINGS：只保留 4 台设备的高度，第 5 台起在框内上下滚动 */
+/* DEVICE SETTINGS：固定 3 台设备的高度，第 4 台起在框内上下滚动 */
 .dev-list--limit {
-  /* 固定 4 台的高度（4×59 + 3×6 ≈ 254），设备少时也不缩，避免下方板块上下跳 */
-  height: 256px;
-  min-height: 256px;
+  /* 固定 3 台的高度（3×59 + 2×6 = 189），设备少时也不缩，避免下方板块上下跳 */
+  height: 190px;
+  min-height: 190px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -4226,10 +4222,15 @@ const writeNote = (text: string, color = 32) => {
   display: flex; align-items: center; gap: 7px;
   padding: 6px 8px; border-radius: 7px;
   border: 1px solid var(--line); background: var(--card);
-  cursor: pointer; transition: border-color 0.15s, background 0.15s, transform 0.15s;
+  cursor: pointer; transition: border-color 0.15s, background 0.15s;
 }
-.dev-card:hover { border-color: var(--line-strong, var(--line)); transform: translateY(-1px); }
-.dev-card.is-active { border-color: var(--accent); background: var(--accent-soft, var(--hover)); }
+/* 悬停只加深边框，不做上下位移：选中后鼠标还停在卡片上时标签不会“微动” */
+.dev-card:hover { border-color: var(--line-strong, var(--line)); }
+/* 选中：仅淡淡的高亮——边框带一点强调色、底色轻微染色，不位移、不发光 */
+.dev-card.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--card));
+}
 .dev-card.is-connected .dev-card__name { color: var(--text-main); }
 .dev-card__text { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 1px; }
 .dev-card__name { font-size: 11.5px; color: var(--text-sub); }
@@ -4821,13 +4822,6 @@ const writeNote = (text: string, color = 32) => {
 }
 .rx-search-step:hover { color: var(--text-main); background: var(--hover); }
 .rx-search-step:active { transform: translateY(1px); }
-.bar-hint {
-  font-size: 10px;
-  color: var(--text-sub);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .clear-btn { width: 26px; height: 26px; }
 .rx-text {
   flex: 1;
@@ -4956,12 +4950,12 @@ const writeNote = (text: string, color = 32) => {
 }
 .cmd-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .cmd-head-title { display: flex; align-items: center; gap: 6px; flex: none; }
-.cmd-set-wrap { display: flex; align-items: center; gap: 3px; min-width: 0; flex: 1; justify-content: flex-end; }
+.cmd-set-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; justify-content: flex-end; }
 /* 集合下拉：宽度随右栏自适应，名字过长时省略；右侧箭头用背景图，避免原生下拉在窄宽度下顶出边框 */
 .set-select {
   min-width: 0;
   flex: 1 1 auto;
-  max-width: 110px;
+  max-width: 104px;
   height: 22px;
   padding: 0 17px 0 7px;
   border-radius: 6px;
