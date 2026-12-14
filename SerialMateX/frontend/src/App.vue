@@ -3371,8 +3371,10 @@ const writeNote = (text: string, color = 32) => {
       <button @click="skipRound" class="btn btn-primary" :disabled="taskBusy" title="跳过本轮：本轮流不计数，掉电后等间隔再跑下一轮">跳过本轮</button>
           </template>
           <template v-else>
-      <!-- 流光用 SVG 描边 + pathLength 归一化：整圈按弧长匀速跑，长短边不会有快慢差 -->
-      <svg v-if="taskRt.running" class="run-ring__svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <!-- 流光用 SVG 描边 + pathLength 归一化：整圈按弧长匀速跑，长短边不会有快慢差。
+           不用 viewBox 拉伸：几何尺寸直接按像素写在 CSS 里，四边内缩一致，
+           描边落在按钮外的 padding 间隙里，不会被按钮盖住（旧版横向内缩被拉大导致左右两边被遮）。 -->
+      <svg v-if="taskRt.running" class="run-ring__svg" aria-hidden="true">
         <defs>
           <linearGradient id="runRingGrad" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stop-color="rgba(255,255,255,0.35)" />
@@ -3381,13 +3383,12 @@ const writeNote = (text: string, color = 32) => {
           </linearGradient>
         </defs>
         <!-- 底圈：让边框始终是“一圈环”，不至于在暗处看不见 -->
-        <rect x="1.5" y="1.5" width="97" height="97" rx="6" ry="6" fill="none"
-              stroke="rgba(255,255,255,0.30)" stroke-width="2.5" vector-effect="non-scaling-stroke" />
+        <rect class="run-ring__rect" fill="none"
+              stroke="rgba(255,255,255,0.30)" stroke-width="2.5" />
         <!-- 高光段：沿整圈匀速流动 -->
-        <rect x="1.5" y="1.5" width="97" height="97" rx="6" ry="6" fill="none"
+        <rect class="run-ring__rect run-ring__dash" fill="none"
               stroke="url(#runRingGrad)" stroke-width="2.5" stroke-linecap="round"
-              pathLength="100" stroke-dasharray="20 80" vector-effect="non-scaling-stroke"
-              class="run-ring__dash" />
+              pathLength="100" stroke-dasharray="20 80" />
       </svg>
       <button @click="toggleAutoRun"
               :disabled="!taskRt.running && !canStartTask"
@@ -5147,8 +5148,18 @@ const writeNote = (text: string, color = 32) => {
   width: 100%;
   height: 100%;
   pointer-events: none;
-  border-radius: 12px;
   overflow: visible;
+}
+/* 无 viewBox：SVG 用户单位即像素。四边统一内缩 1.25px，2.5px 描边正好落在
+   run-ring 的 3px padding 间隙内（按钮从 3px 处开始），整圈都不会被按钮遮住。
+   rx/ry 用像素，圆角在宽按钮上也不会被拉成椭圆。 */
+.run-ring__rect {
+  x: 1.25px;
+  y: 1.25px;
+  width: calc(100% - 2.5px);
+  height: calc(100% - 2.5px);
+  rx: 10.5px;
+  ry: 10.5px;
 }
 .run-ring__dash { animation: run-ring-flow 2.4s linear infinite; }
 @keyframes run-ring-flow {
