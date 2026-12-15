@@ -43,10 +43,21 @@ type TaskRuntime struct {
 	CmdIndex     int    `json:"cmdIndex"`     // 当前命令下标，-1 表示不在命令阶段
 	CmdPhase     string `json:"cmdPhase"`     // exec / wait / ""
 	CmdCountdown int    `json:"cmdCountdown"` // 当前命令数字的倒计时剩余秒
+	// DeviceProgress 是每台设备各自的命令进度（按设备 ID）。
+	// 多设备并行时各跑各的，界面按当前选中的设备取自己那条；
+	// 上面的 CmdIndex/CmdPhase/CmdCountdown 只保留“最后一次写入”，仅为兼容旧字段。
+	DeviceProgress map[string]DeviceProgress `json:"deviceProgress"`
 	LogPath      string `json:"logPath"`      // 本次日志文件路径（未开日志为空）
 	CsvPath      string `json:"csvPath"`      // 本次功耗文件路径（未开功耗为空）
 	PingState    string `json:"pingState"`    // PING 状态："" 未检测 / running 检测中 / ok 通过 / fail 未通过
 	Message      string `json:"message"`      // 结束原因等提示
+}
+
+// DeviceProgress 是单台设备的命令进度。
+type DeviceProgress struct {
+	CmdIndex     int    `json:"cmdIndex"`     // 当前命令下标，-1 表示这台设备不在命令阶段
+	CmdPhase     string `json:"cmdPhase"`     // exec / wait / ""
+	CmdCountdown int    `json:"cmdCountdown"` // 当前命令数字的倒计时剩余秒
 }
 
 // taskEngine 持有运行状态与串口送来的数据。
@@ -324,7 +335,16 @@ func (a *App) GetTaskRuntime() TaskRuntime {
 	t := &a.task
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.rt
+	rt := t.rt
+	// 快照必须深拷贝：DeviceProgress 是 map，直接返回会在 JSON 序列化时
+	// 和任务 goroutine 的写入撞上（data race）。
+	if len(t.rt.DeviceProgress) > 0 {
+		rt.DeviceProgress = make(map[string]DeviceProgress, len(t.rt.DeviceProgress))
+		for id, p := range t.rt.DeviceProgress {
+			rt.DeviceProgress[id] = p
+		}
+	}
+	return rt
 }
 
 // --- 内部实现 ---
@@ -336,6 +356,7 @@ func (t *taskEngine) reset(cfg TaskConfig) {
 		Running:     true,
 		RunCount:    cfg.RunCount,
 		CmdIndex:    -1,
+		DeviceProgress: map[string]DeviceProgress{},
 		Phase:       "running",
 		LogPath:     t.logPath,
 		CsvPath:     t.csvPath,
@@ -356,6 +377,21 @@ func (t *taskEngine) reset(cfg TaskConfig) {
 func (t *taskEngine) set(fn func(rt *TaskRuntime)) {
 	t.mu.Lock()
 	fn(&t.rt)
+	t.mu.Unlock()
+}
+
+// setCmd 更新某台设备自己的命令进度，并把全局三个 Cmd 字段镜像成“最后一次写入”。
+// 多设备并行时每台设备只写自己那条；界面按选中设备读 DeviceProgress，
+// 不会再出现“切到哪台都显示最后动过那台”的问题。
+func (t *taskEngine) setCmd(id string, fn func(p *DeviceProgress)) {
+	t.mu.Lock()
+	if t.rt.DeviceProgress == nil {
+		t.rt.DeviceProgress = map[string]DeviceProgress{}
+	}
+	p := t.rt.DeviceProgress[id]
+	fn(&p)
+	t.rt.DeviceProgress[id] = p
+	t.rt.CmdIndex, t.rt.CmdPhase, t.rt.CmdCountdown = p.CmdIndex, p.CmdPhase, p.CmdCountdown
 	t.mu.Unlock()
 }
 

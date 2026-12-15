@@ -194,12 +194,12 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 			return false, fmt.Sprintf("运行时间内没轮到命令 %d（%s %q）", i+1, cmd.Type, cmd.Text)
 		}
 
-		t.set(func(rt *TaskRuntime) {
-			rt.Phase = "commands"
-			rt.CmdIndex = i
-			rt.CmdPhase = "exec"
-			rt.CmdCountdown = 0
+		t.setCmd(s.id(), func(p *DeviceProgress) {
+			p.CmdIndex = i
+			p.CmdPhase = "exec"
+			p.CmdCountdown = 0
 		})
+		t.set(func(rt *TaskRuntime) { rt.Phase = "commands" })
 
 		if strings.EqualFold(cmd.Type, "RX") {
 			// 前面发过 TX：缓冲里留着的就是这条 TX 的应答（含延时期间到达的），直接判定；
@@ -261,13 +261,13 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 
 		if cmd.Number > 0 {
 			until := time.Now().Add(time.Duration(cmd.Number) * time.Second)
-			t.set(func(rt *TaskRuntime) { rt.CmdPhase = "wait"; rt.CmdCountdown = cmd.Number })
+			t.setCmd(s.id(), func(p *DeviceProgress) { p.CmdPhase = "wait"; p.CmdCountdown = cmd.Number })
 			for {
 				remaining := int(time.Until(until).Seconds() + 0.999)
 				if remaining < 0 {
 					remaining = 0
 				}
-				t.set(func(rt *TaskRuntime) { rt.CmdCountdown = remaining })
+				t.setCmd(s.id(), func(p *DeviceProgress) { p.CmdCountdown = remaining })
 				if remaining == 0 || !time.Now().Before(deadline) {
 					break
 				}
@@ -286,7 +286,7 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 		}
 	}
 
-	t.set(func(rt *TaskRuntime) { rt.CmdIndex = -1; rt.CmdPhase = ""; rt.CmdCountdown = 0 })
+	t.setCmd(s.id(), func(p *DeviceProgress) { p.CmdIndex = -1; p.CmdPhase = ""; p.CmdCountdown = 0 })
 	return true, ""
 }
 
@@ -415,6 +415,7 @@ func (a *App) runTask(cfg TaskConfig, cmdsByDevice map[string][]AutoCmd, device 
 			rt.CmdIndex = -1
 			rt.CmdPhase = ""
 			rt.CmdCountdown = 0
+			rt.DeviceProgress = map[string]DeviceProgress{}
 			rt.Phase = "running"
 			rt.Message = ""
 			rt.PingState = ""

@@ -345,6 +345,9 @@ interface TaskRuntimeModel {
   cmdIndex: number;
   cmdPhase: string;
   cmdCountdown: number;
+  // 每台设备各自的命令进度（键是设备 ID）。多设备并行时界面只取当前选中设备那条；
+  // 上面的 cmdIndex 等字段只是后端兼容用的“最后一次写入”，界面不再依赖。
+  deviceProgress: Record<string, { cmdIndex: number; cmdPhase: string; cmdCountdown: number }>;
   logPath: string;
   csvPath: string;
   message: string;
@@ -366,6 +369,7 @@ const emptyRuntime = (): TaskRuntimeModel => ({
   cmdIndex: -1,
   cmdPhase: '',
   cmdCountdown: 0,
+  deviceProgress: {},
   logPath: '',
   csvPath: '',
   message: '',
@@ -2115,6 +2119,24 @@ const loadDevList = async () => {
 const devSelected = computed(() => devList.value.find(d => d.id === devSelectedId.value) || null);
 const devConnectedCount = computed(() => devList.value.filter(d => d.connected).length);
 
+// 当前选中设备自己的命令进度：多设备并行时每台各跑各的，只看选中那台。
+// 后端的 deviceProgress 按设备 ID 分开记，切设备就跟着换，不会再显示“最后动过的那台”。
+const cmdProg = computed(() => {
+  const p = taskRt.value.deviceProgress?.[devSelectedId.value];
+  return p || { cmdIndex: -1, cmdPhase: '', cmdCountdown: 0 };
+});
+// TASK STATUS「当前命令」一行：第几条 / 共几条 + 这条命令的概要。
+const cmdProgLabel = computed(() => {
+  const i = cmdProg.value.cmdIndex;
+  if (i < 0) return '';
+  const total = autoCmds.value.length;
+  const head = total > 0 ? `第 ${i + 1}/${total} 条` : `第 ${i + 1} 条`;
+  const cmd = autoCmds.value[i];
+  if (!cmd) return head;
+  const body = String(cmd.text ?? '').trim();
+  return body ? `${head} · ${cmd.type} ${body}` : `${head} · ${cmd.type}`;
+});
+
 const selectDev = async (d: main.DeviceInfo) => {
   if (devSelectedId.value === d.id) return;
   devSelectedId.value = d.id;
@@ -3050,6 +3072,15 @@ const writeNote = (text: string, color = 32) => {
               <span class="setting-label">电源状态</span>
               <span class="chip" :class="taskStatus.power === 'ON' ? 'is-ok' : 'is-off'">{{ taskStatus.power }}</span>
             </div>
+            <!-- 当前命令：多设备并行时显示的是「当前选中设备」跑到第几条；异常暂停时同一行换成失败原因 -->
+            <div class="stat-row" :class="{ 'stat-row--msg': taskRt.paused && taskRt.message }">
+              <span class="setting-label">当前命令</span>
+              <span v-if="taskRt.paused && taskRt.message" class="stat-msg">{{ taskRt.message }}</span>
+              <span v-else-if="taskRt.running && cmdProg.cmdIndex >= 0" class="stat-value stat-accent">
+                {{ cmdProgLabel }}<span v-if="cmdProg.cmdPhase === 'wait'" class="stat-sub">（延时 {{ cmdProg.cmdCountdown }}s）</span>
+              </span>
+              <span v-else class="stat-value">—</span>
+            </div>
             <div class="stat-row">
               <span class="setting-label">下一动作</span>
               <span class="stat-value stat-accent">
@@ -3060,10 +3091,6 @@ const writeNote = (text: string, color = 32) => {
                 <template v-else-if="taskRt.paused">已暂停</template>
                 <template v-else>—</template>
               </span>
-            </div>
-            <div v-if="taskRt.paused" class="paused-note">
-              <span class="paused-note__dot"></span>
-              <span>{{ taskRt.message || '有命令未执行完，已暂停' }}</span>
             </div>
           </div>
         </section>
@@ -3301,8 +3328,8 @@ const writeNote = (text: string, color = 32) => {
           :title="`${cmd.type} ${cmd.text}`"
           class="cmd-row"
           :class="[
-            taskRt.running && taskRt.cmdIndex === i
-              ? (taskRt.cmdPhase === 'wait' ? 'is-live is-wait' : 'is-live')
+            taskRt.running && cmdProg.cmdIndex === i
+              ? (cmdProg.cmdPhase === 'wait' ? 'is-live is-wait' : 'is-live')
               : '',
             autoCmdSelected === i ? 'is-selected' : ''
           ]">
@@ -3312,10 +3339,10 @@ const writeNote = (text: string, color = 32) => {
           <span class="cmd-text mono">{{ cmd.text }}</span>
           <!-- 行尾数字：固定两位（00 ~ 99）；运行到该条时用倒计时覆盖显示 -->
           <span class="cmd-count mono"
-          :class="taskRt.running && taskRt.cmdIndex === i && taskRt.cmdPhase === 'wait' ? 'is-live' : ''"
-          :title="taskRt.running && taskRt.cmdIndex === i ? '间隔倒计时' : '双击命令可修改（含延时）'">
-      {{ taskRt.running && taskRt.cmdIndex === i && taskRt.cmdPhase === 'wait'
-        ? String(taskRt.cmdCountdown)
+          :class="taskRt.running && cmdProg.cmdIndex === i && cmdProg.cmdPhase === 'wait' ? 'is-live' : ''"
+          :title="taskRt.running && cmdProg.cmdIndex === i ? '间隔倒计时' : '双击命令可修改（含延时）'">
+      {{ taskRt.running && cmdProg.cmdIndex === i && cmdProg.cmdPhase === 'wait'
+        ? String(cmdProg.cmdCountdown)
         : formatCmdNumber(cmd.number) }}
           </span>
         </button>
@@ -4561,27 +4588,17 @@ const writeNote = (text: string, color = 32) => {
   background: rgba(63, 125, 91, 0.12);
   border-color: rgba(63, 125, 91, 0.32);
 }
-/* 异常暂停提示：整行横幅，避免长句被状态列的窄格裁掉 */
-.paused-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 5px 8px;
-  border: 1px solid color-mix(in srgb, var(--col-error) 30%, transparent);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--col-error) 8%, transparent);
+/* 异常暂停时「当前命令」这行整行换成失败原因：允许换行，避免长句被状态列的窄格裁掉 */
+.stat-row--msg { height: auto; align-items: flex-start; padding: 1px 0; }
+.stat-msg {
+  min-width: 0;
   color: var(--col-error);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 650;
-  line-height: 1.35;
-}
-.paused-note__dot {
-  flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--col-error);
+  line-height: 1.4;
+  text-align: right;
+  white-space: normal;
+  word-break: break-word;
 }
 .status-pill.is-warn {
   color: var(--col-error);

@@ -255,3 +255,65 @@ func TestSanitizeLogName(t *testing.T) {
 		}
 	}
 }
+
+// 多设备并行时，每台设备各记自己的命令进度：慢卡卡在第 1 条的等待里，
+// 快卡已经往后跑。旧实现只有一个全局 CmdIndex，最后写入的设备会把别人的进度盖掉。
+func TestRunCommandsEverywhereKeepsPerDeviceProgress(t *testing.T) {
+	app := &App{}
+	app.task.setDeviceLogs(nil)
+	app.task.reset(TaskConfig{RunCount: 1})
+
+	slow, _ := newPipeSession(t, 0, "dev-slow", "慢卡")
+	fast, _ := newPipeSession(t, 1, "dev-fast", "快卡")
+
+	// 慢卡：第 1 条 TX 之后停 5 秒，期间一直停在命令 1
+	cmdsSlow := []AutoCmd{{Type: "TX", Text: "A1", Enter: true, Number: 5}}
+	// 快卡：6 条各停 1 秒，进度会一路往后走
+	cmdsFast := []AutoCmd{
+		{Type: "TX", Text: "B1", Enter: true, Number: 1},
+		{Type: "TX", Text: "B2", Enter: true, Number: 1},
+		{Type: "TX", Text: "B3", Enter: true, Number: 1},
+		{Type: "TX", Text: "B4", Enter: true, Number: 1},
+		{Type: "TX", Text: "B5", Enter: true, Number: 1},
+		{Type: "TX", Text: "B6", Enter: true, Number: 1},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.runCommandsEverywhere(
+			[]*deviceSession{slow, fast},
+			map[string][]AutoCmd{"dev-slow": cmdsSlow, "dev-fast": cmdsFast},
+			time.Now().Add(12*time.Second),
+		)
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		rt := app.GetTaskRuntime()
+		slowP, okSlow := rt.DeviceProgress["dev-slow"]
+		fastP, okFast := rt.DeviceProgress["dev-fast"]
+		if okSlow && okFast && slowP.CmdIndex == 0 && fastP.CmdIndex >= 2 && fastP.CmdIndex != slowP.CmdIndex {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("没看到两台设备各自的进度: %+v", rt.DeviceProgress)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	<-done
+}
+
+// 快照里的 DeviceProgress 必须是副本：任务继续写，不会影响已经拿到的快照。
+func TestGetTaskRuntimeCopiesDeviceProgress(t *testing.T) {
+	app := &App{}
+	app.task.reset(TaskConfig{RunCount: 1})
+	app.task.setCmd("dev-1", func(p *DeviceProgress) { p.CmdIndex = 3; p.CmdPhase = "exec" })
+
+	rt := app.GetTaskRuntime()
+	app.task.setCmd("dev-1", func(p *DeviceProgress) { p.CmdIndex = 5 })
+
+	if got := rt.DeviceProgress["dev-1"].CmdIndex; got != 3 {
+		t.Fatalf("快照被后续写入改动：期望 3，实际 %d", got)
+	}
+}
