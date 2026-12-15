@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // legacySessionID 是 taskSessions 为“旧 SERIAL 页连接”合成的会话 ID。
@@ -226,11 +227,18 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 				if ctx.Err() != nil {
 					return false, fmt.Sprintf("命令 %d 未执行完：其他设备未通过，已取消", i+1)
 				}
+				// 失败时把「判定缓冲里到底有没有数据」说清楚：
+				// 只报“没收到匹配数据”时，RX MONITOR 里明明有输出会让人以为是丢判定，
+				// 其实常见的是收到了数据但不是期望的内容（例如设备停在 Bootloader 命令行）。
+				got := s.rx.text()
+				at := time.Now().Format("15:04:05")
+				log.appendMarked(rxMissLogLine(at, i+1, cmd.Type, cmd.Text, got, missing) + "\n")
+				hint := rxMissHint(got)
 				if missing != nil {
-					return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内缺少 %d 段：%s",
-						i+1, cmd.Type, cmd.Text, len(missing), quoteMissingParts(missing))
+					return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内缺少 %d 段：%s%s",
+						i+1, cmd.Type, cmd.Text, len(missing), quoteMissingParts(missing), hint)
 				}
-				return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内没收到匹配数据", i+1, cmd.Type, cmd.Text)
+				return false, fmt.Sprintf("命令 %d（%s %q）在运行时间内没收到匹配数据%s", i+1, cmd.Type, cmd.Text, hint)
 			}
 			at := time.Now().Format("15:04:05")
 			line := "[RX 命中 " + at + "] 命令 " + strconv.Itoa(i+1) +
@@ -288,6 +296,60 @@ func (a *App) runCommandsOn(s *deviceSession, cmds []AutoCmd, deadline time.Time
 
 	t.setCmd(s.id(), func(p *DeviceProgress) { p.CmdIndex = -1; p.CmdPhase = ""; p.CmdCountdown = 0 })
 	return true, ""
+}
+
+// rxMissHint 是 RX 判定失败时附在失败原因后面的一句短提示：
+// 区分“根本没收到数据”和“收到了数据但不是期望的内容”。
+func rxMissHint(got string) string {
+	if strings.TrimSpace(got) == "" {
+		return "（判定缓冲为空：这段时间没有收到任何数据）"
+	}
+	return fmt.Sprintf("（判定缓冲已收到 %d 个字符，但未包含全部期望文本）", utf8.RuneCountInString(got))
+}
+
+// rxMissLogLine 生成 RX 判定失败时写进设备日志的一行，附上判定缓冲里实际收到的内容预览。
+// 只看 TASK STATUS 的短原因不够定位时，这行能直接看出设备当时在说什么。
+func rxMissLogLine(at string, index int, typ, text, got string, missing []string) string {
+	var b strings.Builder
+	b.WriteString("[RX 未命中 " + at + "] 命令 " + strconv.Itoa(index) +
+		"（" + typ + " \"" + formatCmdLogText(text, false) + "\"）")
+	if len(missing) > 0 {
+		b.WriteString("，缺少：" + quoteMissingParts(missing))
+	}
+	if strings.TrimSpace(got) == "" {
+		b.WriteString("：判定缓冲为空，这段时间没有收到任何数据")
+		return b.String()
+	}
+	b.WriteString(fmt.Sprintf("：判定缓冲已收到 %d 个字符，但未包含全部期望文本；实际内容：%s",
+		utf8.RuneCountInString(got), rxPreview(got, 240)))
+	return b.String()
+}
+
+// rxPreview 把判定缓冲文本压成适合写进一行日志的预览：
+// 换行写成 ⏎、回车丢掉、制表符变空格、其它控制字符写成 �；
+// 超过 max 个字符时保留开头和结尾各一半，中间用 … 省略。
+func rxPreview(s string, max int) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\r':
+			// vt 已经按回车定位过光标，预览里不再保留这个排版字符
+		case r == '\n':
+			b.WriteRune('⏎')
+		case r == '\t':
+			b.WriteRune(' ')
+		case r < 0x20 || r == 0x7f:
+			b.WriteRune('�')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	runes := []rune(b.String())
+	if max > 0 && len(runes) > max {
+		half := max / 2
+		return "…" + string(runes[:half]) + " … " + string(runes[len(runes)-half:]) + "…"
+	}
+	return string(runes)
 }
 
 // waitForMatchCtx 是 waitForMatchOn 的可取消版本：其他设备失败后立即返回。

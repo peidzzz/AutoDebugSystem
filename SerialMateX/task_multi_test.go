@@ -317,3 +317,132 @@ func TestGetTaskRuntimeCopiesDeviceProgress(t *testing.T) {
 		t.Fatalf("快照被后续写入改动：期望 3，实际 %d", got)
 	}
 }
+
+// replyWriter 在收到 TX 的同一刻把固定应答喂进判定缓冲（零延时立刻回复）。
+type replyWriter struct {
+	s    *deviceSession
+	text string
+}
+
+func (w replyWriter) Write(p []byte) (int, error) {
+	if w.text != "" {
+		w.s.rx.feed([]byte(w.text))
+	}
+	return len(p), nil
+}
+func (w replyWriter) Read(p []byte) (int, error) { return 0, io.EOF }
+func (w replyWriter) Close() error               { return nil }
+
+// RX 超时的失败原因要能区分「这段时间根本没收到数据」和「收到了数据但不是期望的内容」，
+// 并在日志里留下实际收到的内容——否则 RX MONITOR 里明明有输出会让人以为又丢了判定。
+func TestRunCommandsRxMissDiagnostics(t *testing.T) {
+	const reply = "Command List:\r\nled     CMD   --------  set LED blink frequency\r\nbootinfo CMD --------\r\nletter:/$ "
+	cases := []struct {
+		name     string
+		reply    string
+		wantHint string
+		notWant  string
+	}{
+		{name: "有数据但不含期望文本", reply: "Command List:\r\nbootinfo CMD --------\r\nletter:/$ ",
+			wantHint: "已收到", notWant: "没有收到任何数据"},
+		{name: "完全没有数据", reply: "",
+			wantHint: "判定缓冲为空", notWant: "已收到"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "dev.log")
+			app := &App{}
+			app.task.setDeviceLogs(map[string]*deviceLogWriter{"dev-1": {path: logPath}})
+
+			s := &deviceSession{
+				cfg:       DeviceConfig{ID: "dev-1", Name: "板卡A", Kind: DeviceSerial, Port: "COMX"},
+				connected: true,
+				ring:      newRxRing(1024),
+				rx:        &rxChan{},
+			}
+			s.rwc = replyWriter{s: s, text: tc.reply}
+
+			cmds := []AutoCmd{
+				{Type: "TX", Text: "help", Enter: true}, // 无延时，设备立刻回
+				{Type: "RX", Text: "set LED blink frequency"},
+			}
+			complete, reason := app.runCommandsOn(s, cmds, time.Now().Add(300*time.Millisecond), context.Background())
+			if complete {
+				t.Fatal("收到的数据不含期望文本，不该判定成功")
+			}
+			if !strings.Contains(reason, "没收到匹配数据") || !strings.Contains(reason, tc.wantHint) {
+				t.Fatalf("失败原因应说明判定缓冲的实际情况，实际 %q", reason)
+			}
+			if strings.Contains(reason, tc.notWant) {
+				t.Fatalf("失败原因不该出现 %q，实际 %q", tc.notWant, reason)
+			}
+
+			body, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatalf("读日志: %v", err)
+			}
+			got := string(body)
+			if !strings.Contains(got, "[RX 未命中 ") {
+				t.Fatalf("日志缺少 [RX 未命中] 行:\n%s", got)
+			}
+			if tc.reply == "" {
+				if !strings.Contains(got, "判定缓冲为空，这段时间没有收到任何数据") {
+					t.Fatalf("日志应说明判定缓冲为空:\n%s", got)
+				}
+			} else {
+				for _, want := range []string{"已收到", "bootinfo", "实际内容", "未包含全部期望文本"} {
+					if !strings.Contains(got, want) {
+						t.Fatalf("未命中日志缺少 %q:\n%s", want, got)
+					}
+				}
+			}
+		})
+	}
+
+	// 多段期望缺段时同样带上判定缓冲提示。
+	app := &App{}
+	app.task.setDeviceLogs(nil)
+	s := &deviceSession{
+		cfg:       DeviceConfig{ID: "dev-1", Name: "板卡A", Kind: DeviceSerial, Port: "COMX"},
+		connected: true,
+		ring:      newRxRing(1024),
+		rx:        &rxChan{},
+	}
+	s.rwc = replyWriter{s: s, text: reply}
+	cmds := []AutoCmd{
+		{Type: "TX", Text: "help", Enter: true},
+		{Type: "RX", Text: "set LED blink frequency{AND}NEVER_THERE"},
+	}
+	complete, reason := app.runCommandsOn(s, cmds, time.Now().Add(300*time.Millisecond), context.Background())
+	if complete {
+		t.Fatal("缺一段不该判定成功")
+	}
+	if !strings.Contains(reason, "缺少 1 段") || !strings.Contains(reason, "已收到") {
+		t.Fatalf("缺段原因应带判定缓冲提示，实际 %q", reason)
+	}
+}
+
+// rxPreview：换行压成 ⏎、控制字符变 �、超长时保留首尾。
+func TestRxPreview(t *testing.T) {
+	if got := rxPreview("a\r\nb\tc\x01", 0); got != "a⏎b c�" {
+		t.Fatalf("rxPreview = %q", got)
+	}
+	long := strings.Repeat("0123456789", 100)
+	got := rxPreview(long, 240)
+	if !strings.HasPrefix(got, "…0123456789") || !strings.HasSuffix(got, "0123456789…") {
+		t.Fatalf("超长预览应保留首尾: %q", got)
+	}
+	if !strings.Contains(got, " … ") {
+		t.Fatalf("超长预览中部应省略: %q", got)
+	}
+	parts := strings.Split(got, " … ")
+	if len(parts) != 2 {
+		t.Fatalf("超长预览应只有一处省略: %q", got)
+	}
+	head := strings.TrimPrefix(parts[0], "…")
+	tail := strings.TrimSuffix(parts[1], "…")
+	if n := len([]rune(head + tail)); n != 240 {
+		t.Fatalf("超长预览应保留 max=240 个内容字符，实际 %d", n)
+	}
+}
